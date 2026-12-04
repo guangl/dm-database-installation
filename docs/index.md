@@ -14,13 +14,17 @@ lang: zh-CN
 
 ## 获取脚本
 
-从[项目仓库](https://github.com/guangl/dm-database-installation)取得安装脚本，在目标 Linux 开发机的仓库目录执行以下命令。
+在目标 Linux 开发机上，用 curl 下载脚本并启动安装：
 
 ```bash
-# 推荐：自动选包、下载并安装
-sudo bash install-dameng-dm8-standalone-linux.sh
+curl -fL -o install-dameng-dm8-standalone-linux.sh \
+  https://raw.githubusercontent.com/guangl/dm-database-installation/main/install-dameng-dm8-standalone-linux.sh && \
+  sudo bash ./install-dameng-dm8-standalone-linux.sh
+```
 
-# 仅预检并显示匹配的官方 URL 和大小，无需 root，也不会下载整包
+如果只想检查平台、资源和官方介质地址，下载脚本后执行：
+
+```bash
 bash install-dameng-dm8-standalone-linux.sh --check
 ```
 

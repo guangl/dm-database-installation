@@ -2,11 +2,17 @@
 
 **仅适用于开发环境，禁止用于生产环境。** 在目标 Linux 开发机上直接运行脚本。省略介质路径时，脚本根据发行版、版本和 CPU 查询达梦在线服务平台的开发版下载目录，并从平台返回的官方文件地址下载安装。
 
-```bash
-# 推荐：自动选包、下载并安装
-sudo bash install-dameng-dm8-standalone-linux.sh
+在目标 Linux 开发机上，用 curl 下载脚本并启动安装：
 
-# 仅预检并显示匹配的官方 URL 和大小，无需 root，也不会下载整包
+```bash
+curl -fL -o install-dameng-dm8-standalone-linux.sh \
+  https://raw.githubusercontent.com/guangl/dm-database-installation/main/install-dameng-dm8-standalone-linux.sh && \
+  sudo bash ./install-dameng-dm8-standalone-linux.sh
+```
+
+如果只想检查平台、资源和官方介质地址，下载脚本后执行：
+
+```bash
 bash install-dameng-dm8-standalone-linux.sh --check
 ```
 
