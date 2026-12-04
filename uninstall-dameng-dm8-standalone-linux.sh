@@ -85,13 +85,21 @@ check_account() {
 }
 
 check_shared_services() {
-  local installed loaded other
+  local installed loaded other service start
 
   # DmAPService 和软件由本机各实例共享。检查已安装及仅加载的服务。
   installed=$(systemctl list-unit-files --no-legend --no-pager 'Dm*.service')
   loaded=$(systemctl list-units --all --plain --no-legend --no-pager 'Dm*.service')
   other=$(printf '%s\n' "$installed" "$loaded" | awk -v unit="$unit" '$1 ~ /^Dm.*\.service$/ && $1 != unit && $1 != "DmAPService.service" {print $1}')
-  [[ -z $other ]] || die "检测到其他达梦服务，请核对共享安装：$other"
+  if (( ! secondary )); then
+    [[ -z $other ]] || die "检测到其他达梦服务，请核对共享安装：$other"
+    return
+  fi
+  while IFS= read -r service; do
+    [[ -n $service ]] || continue
+    start=$(systemctl show -p ExecStart "$service") || die "无法核对服务：$service"
+    [[ $start != *"$home/"* && $start != *"$data/"* ]] || die "其他服务依赖此安装：$service"
+  done <<< "$other"
 }
 
 inspect_unit() {
@@ -208,7 +216,7 @@ main() {
   flock -n 9 || die '另一个安装或卸载进程正在运行'
   read_record
   check_account
-  if (( ! secondary )); then check_shared_services; fi
+  check_shared_services
   preview_services
   process_objects check
   check_profile
