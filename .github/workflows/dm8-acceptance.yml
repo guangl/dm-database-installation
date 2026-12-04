@@ -1,0 +1,29 @@
+name: 临时 DM8 实例验收
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  acceptance:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: 从官方介质安装并读取实际建库参数
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('install-dameng-dm8-standalone-linux.sh')
+          source = p.read_text()
+          hook = '''  runuser -u dmdba -- env LD_LIBRARY_PATH="$home/bin" "$home/bin/disql" -S /nolog > "$home/acceptance.out" <<SQL
+          WHENEVER SQLERROR EXIT 1
+          CONNECT SYSDBA/"$dba"@127.0.0.1:$PORT_NUM
+          SELECT 'DM8_ACCEPTED_' || TRIM(PARA_VALUE) FROM V\\$DM_INI WHERE PARA_NAME='AUTO_ADJ_PARA';
+          EXIT
+          SQL
+            grep -Eq '^[[:space:]]*DM8_ACCEPTED_0[[:space:]]*$' "$home/acceptance.out" || die "数据库未报告 AUTO_ADJ_PARA=0"
+            report '数据库查询确认 AUTO_ADJ_PARA=0'
+          '''
+          p.write_text(source.replace('  expire_passwords\n', hook + '  expire_passwords\n'))
+          PY
+          sudo env LOG_SIZE=256 bash install-dameng-dm8-standalone-linux.sh --force
