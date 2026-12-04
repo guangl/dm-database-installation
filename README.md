@@ -77,7 +77,13 @@ systemctl status DmServiceDMSERVER.service
 
 ### 开发机资源预检
 
-安装和 `--check` 均在写入前检查资源，并输出实测值和所需值。
+安装和 `--check` 均在写入前检查资源，并输出实测值和所需值。开发机 CPU 核数、可用内存或磁盘预算低于门槛时，可用 `--force` 将这些不足降为警告并继续安装。平台与介质匹配、已有实例保护以及失败回退仍然生效。实际空间耗尽或数据库启动失败仍会导致安装失败。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/guangl/dm-database-installation/main/install-dameng-dm8-standalone-linux.sh | sudo bash -s -- --force
+```
+
+只想查看强制模式下的预检结果，可将 `sudo bash -s -- --force` 换成 `bash -s -- --check --force`。
 
 | 项目 | 脚本默认预算 |
 | --- | --- |

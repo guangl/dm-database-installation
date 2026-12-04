@@ -123,7 +123,7 @@ class Installer(unittest.TestCase):
             root = Path(tmp).resolve()
             home = root / 'dmdba/dmdbms'
             (root / 'os-release').write_text('ID=centos\nVERSION_ID=7\n')
-            memory = 1048575 if scenario == 'low_memory' else 1048576
+            memory = 1048575 if scenario in ('low_memory', 'force_resources') else 1048576
             (root / 'meminfo').write_text(f'MemAvailable: {memory} kB\n')
             media = root / 'DMInstall.bin'
             media.write_text(MEDIA)
@@ -152,15 +152,15 @@ class Installer(unittest.TestCase):
                     (root / name).mkdir()
                 env.update(DM_INSTALL_TMPDIR=str(root / 'tmpfs'), DM_DATA_DIR=str(root / 'datafs/new'),
                            TEST_DATA_FREE=str(10240 * 1024 - int(scenario == 'split_low')))
-            if scenario == 'wrong_os':
+            if scenario in ('wrong_os', 'force_wrong_os'):
                 env['DM_MEDIA_NAME'] = 'dm8_20240116_x86_rh8_64.iso'
             if scenario == 'wrong_cpu':
                 env['TEST_CPU'] = 'aarch64'
-            if scenario == 'low_cpu':
+            if scenario in ('low_cpu', 'force_resources'):
                 env['TEST_CORES'] = '1'
-            if scenario == 'low_disk':
+            if scenario in ('low_disk', 'force_resources'):
                 env['TEST_FREE'] = str(17 * 1024**2 - 1)
-            success = scenario in ('success', 'iso', 'online', 'online_bin', 'online_direct_iso', 'online_direct_bin', 'online_debian')
+            success = scenario in ('force_resources', 'success', 'iso', 'online', 'online_bin', 'online_direct_iso', 'online_direct_bin', 'online_debian')
             checking = scenario in ('check', 'split_ok', 'split_low', 'online_check', 'online_api_check')
             online = scenario.startswith('online')
             if online or scenario.startswith('iso'):
@@ -193,6 +193,8 @@ class Installer(unittest.TestCase):
                 else:
                     media = disk
             args = [shell, str(entry)]
+            if scenario.startswith('force_'):
+                args.append('--force')
             if checking:
                 args.append('--check')
             if not online:
@@ -207,6 +209,8 @@ class Installer(unittest.TestCase):
                     input_bytes = input_bytes[:input_bytes.rindex(b'} </dev/null')]
             p = subprocess.run(args, input=input_bytes, env=env, capture_output=True, timeout=10)
             self.assertEqual(p.returncode == 0, (success or scenario in ('check', 'split_ok', 'online_check', 'online_api_check')), p.stderr)
+            if scenario == 'force_resources':
+                self.assertEqual(p.stderr.count('已按 --force 继续'.encode()), 2)
             notice = '【安装完成】本实例仅供开发和联调，禁止用于生产环境。'.encode()
             self.assertEqual(p.stderr.count(notice), int(success))
             if success:
@@ -248,7 +252,7 @@ class Installer(unittest.TestCase):
 
     def test_install_and_preflight(self):
         for shell in ('bash', 'zsh'):
-            for scenario in ('check', 'wrong_os', 'wrong_cpu', 'low_cpu', 'low_memory',
+            for scenario in ('force_resources', 'force_wrong_os', 'check', 'wrong_os', 'wrong_cpu', 'low_cpu', 'low_memory',
                              'low_disk', 'split_ok', 'split_low', 'media_failure', 'sql_failure', 'stuck', 'success', 'iso',
                              'iso_failure', 'online', 'online_check', 'online_bin', 'online_bad_hash',
                              'online_unmatched', 'online_api_check', 'online_direct_bin', 'online_direct_iso', 'online_debian', 'truncated_pipe'):
