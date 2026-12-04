@@ -69,6 +69,18 @@ sudo env DM_MEDIA_NAME=dm8_20240116_x86_rh7_64.iso \
 
 首次安装自动创建 dinstall 组和 dmdba 用户。若账户已存在，脚本检查其主组并使用账户登记的主目录。默认实例配置为 dmdba 主目录下的 dmdbms/data/DAMENG/dm.ini。安装成功后服务随系统启动。
 
+## 同机安装多个实例或版本
+
+每次安装使用一个全新的软件目录和实例数据目录，已存在的目录（包括空目录）会导致安装退出。省略 `DM_DATA_DIR` 时使用 `$DM_INSTALL_DIR/data`。同机实例须使用不同的实例名、端口和互不重叠的安装布局；不同版本可分别传入对应版本的本地介质。
+
+```bash
+sudo env DM_INSTALL_DIR=/opt/dm8-v2 INSTANCE_NAME=APP02 PORT_NUM=5528 \
+  bash install-dameng-dm8-standalone-linux.sh /mnt/second-version/DMInstall.bin
+sudo env INSTANCE_NAME=APP02 bash uninstall-dameng-dm8-standalone-linux.sh --check
+```
+
+单独的 BIN 如无法识别发行包，请同时设置 `DM_MEDIA_NAME`。首个安装负责账户、共享配置和 DmAPService。后续实例需要首个安装的完整归属记录，各自使用独立的软件、数据、systemd 实例服务和凭据文件（如 `/root/dm8-initial-passwords-APP02`）。卸载时用 `INSTANCE_NAME` 选择附加实例；最后卸载提供共享服务的首个安装。
+
 ## 初始密码和回退
 
 每次以 root 实际安装都会生成独立日志 `/var/log/dm8-install-YYYYMMDD-XXXXXXXX.log`，终端会打印确切路径。实际安装时，终端只显示关键阶段、结果和故障提示。完整预检、安装程序和回退输出写入日志；服务就绪并完成初始密码设置后，还会写入 `SYSDBA=...` 和 `SYSAUDITOR=...` 两行明文初始密码。日志由 root 持有，权限为 `0600`，改密后仍保留安装时的值。排障时请只分享已脱敏的片段。`--check` 仅向终端输出。
@@ -80,7 +92,7 @@ sudo cat /root/dm8-initial-passwords
 systemctl status DmServiceDMSERVER.service
 ```
 
-命令失败或收到 HUP、INT、TERM 时，脚本尝试先注销本次注册的服务，再清理本次创建的目录、账户、组和凭据。已有安装或服务会在预检或写入前被拒绝。若服务无法注销或目录标识改变，脚本保留相关资源并报告错误。断电及 SIGKILL 不能触发退出回退。
+命令失败或收到 HUP、INT、TERM 时，脚本尝试先注销本次注册的服务，再清理本次创建的目录、账户、组和凭据。同名实例、冲突端口或已存在的目标路径会在预检时报告。若服务无法注销或目录标识改变，脚本保留相关资源并报告错误。断电及 SIGKILL 不能触发退出回退。
 
 ## 开发机资源预检
 

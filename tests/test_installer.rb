@@ -129,12 +129,13 @@ class InstallerTest < Minitest::Test
     end
     if @success || @scenario == 'stuck'
       assert_equal 0600, File.stat('passwords').mode & 0777
-      params = REXML::Document.new(File.read('observed.xml')).root.elements['DB_PARAMS']
-      assert_equal(@external_data || File.join(@home, 'data'), params.elements['PATH'].text)
-      assert_equal(@scenario == 'charset_gb18030' ? '0' : '1', params.elements['CHARSET'].text)
-      assert_equal(@scenario == 'auto_adj_enabled' ? '1' : '0', params.elements['AUTO_ADJ_PARA'].text)
-      %w[PAGE_SIZE EXTENT_SIZE].each { |key| assert_equal '32', params.elements[key].text }
-      refute_equal params.elements['SYSDBA_PWD'].text, params.elements['SYSAUDITOR_PWD'].text
+      assert_equal 'N', REXML::Document.new(File.read('observed.xml')).root.elements['INIT_DB'].text
+      params = File.readlines('observed.ctl', chomp: true).grep(/=/).map { |line| line.split('=', 2) }.to_h
+      assert_equal(@external_data || File.join(@home, 'data'), params.fetch('SYSTEM_PATH'))
+      assert_equal(@scenario == 'charset_gb18030' ? '0' : '1', params.fetch('CHARSET'))
+      assert_equal(@scenario == 'auto_adj_enabled' ? '1' : '0', params.fetch('AUTO_ADJ_PARA'))
+      %w[PAGE_SIZE EXTENT_SIZE].each { |key| assert_equal '32', params.fetch(key) }
+      refute_equal params.fetch('SYSDBA_PWD'), params.fetch('SYSAUDITOR_PWD')
     else
       %w[passwords user group dmdba svc.conf DmAPService.service DmServiceDMSERVER.service].each do |name|
         refute File.exist?(name), name
@@ -197,6 +198,51 @@ class InstallerTest < Minitest::Test
     SH
     File.write('test-uninstall', HOST + "\n" + systemd + script)
     Open3.capture2e(env, 'bash', 'test-uninstall', option, unsetenv_others: true)
+  end
+
+  %w[bash zsh].each do |shell|
+    define_method("test_coexisting_installs_#{shell}") do
+      Dir.mktmpdir do |dir|
+        Dir.chdir(dir) do
+          @scenario = 'success'
+          FileUtils.touch('mountinfo')
+          first = exercise(shell)
+          second_home = File.join(@root, 'version two')
+          second = first.merge('DM_PATH' => second_home, 'DM_INSTALL_DIR' => second_home,
+                               'INSTANCE_NAME' => 'SECOND', 'PORT_NUM' => '5528')
+          original_profile = File.binread('dmdba/.bash_profile')
+          command = [shell, 'test-entry', File.join(@root, 'DMInstall.bin')]
+          # An empty directory already belongs to the caller, even during --check.
+          existing = File.join(@root, 'existing')
+          Dir.mkdir(existing)
+          %w[DM_INSTALL_DIR DM_DATA_DIR].each do |key|
+            out, status = Open3.capture2e(second.merge(key => existing), shell, 'test-entry', '--check', command.last)
+            refute status.success?
+            assert_includes out, '路径已存在'
+          end
+          out, status = Open3.capture2e(second.merge('PORT_NUM' => '5236'), *command)
+          refute status.success?
+          assert_includes out, '已分配'
+          out, status = Open3.capture2e(second, *command)
+          assert status.success?, out
+          assert File.exist?(File.join(second_home, 'data/DAMENG/dm.ini'))
+          assert_equal original_profile, File.binread('dmdba/.bash_profile')
+          assert File.exist?('passwords-SECOND')
+          out, status = uninstall(first, '--yes')
+          refute status.success?
+          assert_includes out, 'SECOND'
+          out, status = uninstall(second, '--yes')
+          assert status.success?, out
+          refute File.exist?(second_home)
+          refute File.exist?('passwords-SECOND')
+          assert File.exist?('DmServiceDMSERVER.service')
+          assert File.exist?('DmAPService.service')
+          assert File.exist?(File.join(@home, 'data/DAMENG/dm.ini'))
+          out, status = uninstall(first, '--yes')
+          assert status.success?, out
+        end
+      end
+    end
   end
 
   %w[new existing].product(%w[bash zsh]).each do |account, shell|

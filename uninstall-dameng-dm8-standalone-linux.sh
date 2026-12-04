@@ -27,7 +27,23 @@ parse_args() {
 }
 
 read_record() {
-  record=/var/lib/dm8-standalone-install
+  registry=/var/lib/dm8-standalone-install
+  record=$registry
+  secondary=0
+  if [[ -n ${INSTANCE_NAME:-} ]]; then
+    [[ $INSTANCE_NAME =~ ^[A-Za-z][A-Za-z0-9_]{0,31}$ ]] || die '实例名无效'
+    if [[ -d $registry/$INSTANCE_NAME.install ]]; then
+      record=$registry/$INSTANCE_NAME.install
+      secondary=1
+    fi
+  fi
+  if (( ! secondary )); then
+    local child
+    if [[ -n ${ZSH_VERSION:-} ]]; then setopt localoptions nonomatch; fi
+    for child in "$registry"/*.install; do
+      [[ ! -e $child ]] || die "请先卸载依赖共享服务的实例：${child##*/}"
+    done
+  fi
   [[ -d $record && ! -L $record && $(stat -c '%u:%a' "$record") == 0:700 ]] ||
     die '缺少可信的安装记录。旧版安装请按 README 核对后手动卸载。'
   [[ -f $record/complete ]] || die "安装记录不完整：$record"
@@ -99,7 +115,8 @@ inspect_unit() {
 
 preview_services() {
   server_file=$(inspect_unit "$unit") || die "无法检查 $unit"
-  ap_file=$(inspect_unit DmAPService.service) || die '无法检查 DmAPService'
+  ap_file=''
+  if (( ! secondary )); then ap_file=$(inspect_unit DmAPService.service) || die '无法检查 DmAPService'; fi
   printf '实例配置：%s\n软件目录：%s\n将注销的服务：%s %s\n' "$data/$db/dm.ini" "$home" "${server_file:-（实例服务已注销）}" "${ap_file:-（辅助服务已注销）}"
 }
 
@@ -191,7 +208,7 @@ main() {
   flock -n 9 || die '另一个安装或卸载进程正在运行'
   read_record
   check_account
-  check_shared_services
+  if (( ! secondary )); then check_shared_services; fi
   preview_services
   process_objects check
   check_profile
