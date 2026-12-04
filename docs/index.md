@@ -62,6 +62,7 @@ sudo env DM_MEDIA_NAME=dm8_20240116_x86_rh7_64.iso \
 | DB_NAME / INSTANCE_NAME | DAMENG / DMSERVER |
 | PORT_NUM | 5236 |
 | CHARSET | 1（UTF-8），也可设为 0（GB18030） |
+| AUTO_ADJ_PARA | 0（建库时关闭 INI 参数自动调优），可设为 1 开启 |
 | CASE_SENSITIVE | Y |
 | LOG_SIZE | 每个重做日志文件的大小，单位 MB，留空使用介质默认值 |
 | PAGE_SIZE / EXTENT_SIZE | 固定为 32 KB / 每簇 32 页 |

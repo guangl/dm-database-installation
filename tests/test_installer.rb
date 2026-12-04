@@ -33,7 +33,7 @@ class InstallerTest < Minitest::Test
     '/var/mail/dmdba' => 'mailbox', '/var/spool/mail/dmdba' => 'spool',
     '/etc/kylin-release' => 'kylin-release'
   }.freeze
-  SUCCESS = %w[force_resources success charset_gb18030 iso online online_bin online_direct_iso online_direct_bin
+  SUCCESS = %w[force_resources success auto_adj_enabled charset_gb18030 iso online online_bin online_direct_iso online_direct_bin
                online_debian online_arch online_arch_rh7 online_debian_centos online_no_hash].freeze
   CHECKS = %w[check split_ok split_low online_check online_api_check].freeze
   FAILURES = %w[force_wrong_os invalid_charset wrong_os wrong_cpu low_cpu low_memory low_disk media_failure
@@ -51,6 +51,7 @@ class InstallerTest < Minitest::Test
       'TEST_CORES' => %w[low_cpu force_resources].include?(@scenario) ? '1' : '2',
       'TEST_FREE' => (17 * 1024**2 - (%w[low_disk force_resources].include?(@scenario) ? 1 : 0)).to_s
     }
+    env['AUTO_ADJ_PARA'] = '1' if @scenario == 'auto_adj_enabled'
     env['CHARSET'] = '0' if @scenario == 'charset_gb18030'
     env['CHARSET'] = '2' if @scenario == 'invalid_charset'
     %w[od stat rm realpath mktemp].each do |tool|
@@ -128,6 +129,7 @@ class InstallerTest < Minitest::Test
       params = REXML::Document.new(File.read('observed.xml')).root.elements['DB_PARAMS']
       assert_equal(@external_data || File.join(@home, 'data'), params.elements['PATH'].text)
       assert_equal(@scenario == 'charset_gb18030' ? '0' : '1', params.elements['CHARSET'].text)
+      assert_equal(@scenario == 'auto_adj_enabled' ? '1' : '0', params.elements['AUTO_ADJ_PARA'].text)
       %w[PAGE_SIZE EXTENT_SIZE].each { |key| assert_equal '32', params.elements[key].text }
       refute_equal params.elements['SYSDBA_PWD'].text, params.elements['SYSAUDITOR_PWD'].text
     else
