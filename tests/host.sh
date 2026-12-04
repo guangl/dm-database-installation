@@ -2,10 +2,14 @@ curl() {
   local last
   for last in "$@"; do :; done
   case $last in
-    https://raw.githubusercontent.com/guangl/dm-database-installation/media-catalog/catalog.json)
+    https://raw.githubusercontent.com/guangl/dm-database-installation/media-catalog/catalog.tsv)
       [[ $SCENARIO != online_api_check ]] || return 28
       cat "$ROOT/catalog";;
-    https://api.github.com/repos/guangl/dm-database-installation/contents/catalog.json*) cat "$ROOT/catalog";;
+    https://api.github.com/repos/guangl/dm-database-installation/contents/catalog.tsv*) cat "$ROOT/catalog";;
+    https://raw.githubusercontent.com/guangl/dm-database-installation/media-catalog/dmzip/*)
+      while [[ $1 != -o ]]; do shift; done
+      cp "$TEST_HELPER" "$2"
+      if [[ $SCENARIO == online_bad_helper ]]; then echo tampered >> "$2"; fi ;;
     https://download.dameng.com/*)
       case " $* " in
         *" --head "*) printf 'content-length: %s\r\n' "$(wc -c < "$ROOT/archive" | tr -d ' ')";;

@@ -26,6 +26,16 @@ module Catalog
     {id: id.downcase.sub(/\Arh\z/, 'rhel'), version_id: version, service_pack: pack.to_s.downcase}
   end
 
+  def linux_index(rows)
+    rows.map do |row|
+      target = row[:os_release]
+      next unless target
+      fields = [row.fetch(:cpu), target.values_at(:id, :version_id, :service_pack).join, row.fetch(:url)]
+      raise 'Invalid index field' if fields.any? { |field| field.match?(/[[:cntrl:]]/) || field.empty? }
+      fields.join("\t") + "\n"
+    end.join
+  end
+
   def rows
     groups = request('page/data').fetch('dm8Data')
     groups = [groups] unless groups.is_a?(Array)
@@ -61,5 +71,6 @@ end
 if $PROGRAM_NAME == __FILE__
   rows = Catalog.rows
   File.write(ARGV.fetch(0), JSON.pretty_generate(rows) + "\n")
+  File.write(ARGV.fetch(1), Catalog.linux_index(rows)) if ARGV[1]
   puts "Resolved #{rows.size} official database package links"
 end

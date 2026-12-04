@@ -1,7 +1,7 @@
 require 'minitest/autorun'
 require 'tmpdir'
 require 'fileutils'
-require 'json'
+require_relative '../scripts/sync_catalog'
 require 'digest'
 require 'open3'
 require 'rexml/document'
@@ -11,7 +11,21 @@ class InstallerTest < Minitest::Test
   SCRIPT = File.read(File.expand_path('../install-dameng-dm8-standalone-linux.sh', __dir__))
   HOST = File.read(File.join(__dir__, 'host.sh'))
   MEDIA = File.join(__dir__, 'media.sh')
+  BUILD_DIR = Dir.mktmpdir
+  HELPER = ENV.fetch('DMZIP_TEST_HELPER', File.join(BUILD_DIR, 'dmzip'))
+  Minitest.after_run { FileUtils.remove_entry(BUILD_DIR) }
+  unless ENV['DMZIP_TEST_HELPER']
+    system('go', 'build', '-o', HELPER, File.expand_path('../scripts/dmzip.go', __dir__)) || raise('go build failed')
+  end
+  # The simulated server only sees the base commands used by the shell installer.
+  SERVER_PATH = File.join(BUILD_DIR, 'bin')
+  Dir.mkdir(SERVER_PATH)
+  %w[bash zsh awk cat chmod cp cut date dirname env grep head mkdir sha256sum rmdir sed sleep touch tr wc].each do |tool|
+    src = ENV.fetch('PATH').split(':').map { |dir| File.join(dir, tool) }.find { |p| File.executable?(p) }
+    File.symlink(src, File.join(SERVER_PATH, tool))
+  end
   PATHS = {
+
     '/var/log/dm8-install-' => 'dm8-install-log-', '/etc/os-release' => 'os-release',
     '/run/systemd/system' => '.', '/proc/meminfo' => 'meminfo',
     '/root/dm8-initial-passwords' => 'passwords', '/run/lock/install-dm8.lock' => 'lock',
@@ -23,14 +37,14 @@ class InstallerTest < Minitest::Test
                online_debian online_arch online_arch_rh7 online_debian_centos online_no_hash].freeze
   CHECKS = %w[check split_ok split_low online_check online_api_check].freeze
   FAILURES = %w[force_wrong_os wrong_os wrong_cpu low_cpu low_memory low_disk media_failure
-                sql_failure stuck iso_failure online_bad_hash online_two_payloads online_unmatched truncated_pipe].freeze
+                sql_failure stuck iso_failure online_bad_hash online_bad_helper online_two_payloads online_unmatched truncated_pipe].freeze
 
   def environment
     low_memory = %w[low_memory force_resources].include?(@scenario)
     File.write('meminfo', "MemAvailable: #{low_memory ? 1048575 : 1048576} kB\n")
     File.write('os-release', "ID=centos\nVERSION_ID=7\n")
     env = {
-      'PATH' => ENV.fetch('PATH'), 'LC_ALL' => 'C', 'ROOT' => @root, 'DM_PATH' => @home,
+      'PATH' => SERVER_PATH, 'TEST_HELPER' => HELPER, 'LC_ALL' => 'C', 'ROOT' => @root, 'DM_PATH' => @home,
       'DM_INSTALL_TMPDIR' => @root, 'SCENARIO' => @success ? 'success' : @scenario,
       'DM_MEDIA_NAME' => "dm8_20240116_x86_rh#{@scenario.end_with?('wrong_os') ? 8 : 7}_64.iso",
       'TEST_CPU' => @scenario == 'wrong_cpu' ? 'aarch64' : 'x86_64',
@@ -78,13 +92,9 @@ class InstallerTest < Minitest::Test
       package = image.sub(/\.iso$/, '.zip')
     end
     File.write('os-release', "ID=centos\nVERSION_ID=8\n") if @scenario == 'online_unmatched'
-    row = {version: 'DM8', cpu: 'X86', os: rh ? 'rhel7' : 'CentOS7',
+    row = {cpu: 'X86', os_release: {id: rh ? 'rhel' : 'centos', version_id: '7', service_pack: ''},
            url: "https://download.dameng.com/eco/adapter/DM8/202611/#{package}"}
-    if %w[online_arch online_debian].include?(@scenario)
-      row.merge!(os: '展示名', platform: '展示分组',
-                 os_release: {id: rh ? 'rhel' : 'centos', version_id: '7', service_pack: ''})
-    end
-    File.write('catalog', JSON.generate([row]))
+    File.write('catalog', Catalog.linux_index([row]))
     nil
   end
 
@@ -122,7 +132,7 @@ class InstallerTest < Minitest::Test
       end
       if %w[media_failure sql_failure iso_failure].include?(@scenario)
         assert File.exist?('observed.xml')
-      elsif !%w[online_bad_hash online_two_payloads].include?(@scenario)
+      elsif !%w[online_bad_hash online_bad_helper online_two_payloads].include?(@scenario)
         refute File.exist?('lock')
       end
     end
@@ -139,6 +149,9 @@ class InstallerTest < Minitest::Test
     media = prepare_media(env)
     entry = HOST + "\n" + SCRIPT.gsub(Regexp.union(PATHS.keys)) { |path| File.join(@root, PATHS.fetch(path)) }
     entry = entry.gsub('(( EUID == 0 ))', 'true')
+    unless ENV['DMZIP_TEST_HELPER']
+      entry = entry.sub(/x86_64\) digest=\w+/, "x86_64) digest=#{Digest::SHA256.file(HELPER).hexdigest}")
+    end
     File.write('test-entry', entry)
     args = []
     args << '--force' if @scenario.start_with?('force_')
