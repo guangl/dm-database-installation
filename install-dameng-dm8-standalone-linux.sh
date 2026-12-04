@@ -5,7 +5,6 @@
 {
 set -euo pipefail
 set +x
-printf '%s\n' '本脚本仅适用于开发环境，禁止用于生产环境。' >&2
 die() { echo "$*" >&2; exit 1; }
 # 可直接修改默认值，或以 sudo env 传入同名变量。
 DM_INSTALL_DIR=${DM_INSTALL_DIR:-}    # 留空使用 dmdba 主目录下的 dmdbms
@@ -21,6 +20,13 @@ LOG_SIZE=${LOG_SIZE:-}               # MB，留空采用安装介质默认值
 
 check_only=0
 if [[ ${1:-} == --check ]]; then check_only=1; shift; fi
+if (( ! check_only )) && (( EUID == 0 )) && [[ $(uname -s) == Linux ]]; then
+  install_log=$(mktemp --suffix=.log "/var/log/dm8-install-$(date +%Y%m%d)-XXXXXXXX")
+  printf '本次安装日志（含初始密码）：%s\n' "$install_log" >&2
+  exec > >(tee -a "$install_log") 2> >(tee -a "$install_log" >&2)
+  printf '安装开始：%s\n' "$(date '+%Y-%m-%d %H:%M:%S %z')"
+fi
+printf '%s\n' '本脚本仅适用于开发环境，禁止用于生产环境。' >&2
 [[ $# -le 1 ]] || die "用法：$0 [--check] [DMInstall.bin 或 ISO 路径]"
 valid_name='^[A-Za-z][A-Za-z0-9_]{0,31}$'
 valid_port='^[1-9][0-9]{0,4}$'
@@ -548,6 +554,9 @@ ALTER USER "$account" PASSWORD EXPIRE;
 EXIT
 SQL
     done
+    # 凭据只追加到本次安装的私有日志，避免通过 tee 输出到终端。
+    printf '\n[本次安装生成的初始密码（明文）]\nSYSDBA=%s\nSYSAUDITOR=%s\n' "$dba" "$auditor" >> "$install_log"
+    echo "安装日志：$install_log"
     echo "初始密码保存在 ${credentials}，首次登录请改密。"
     echo "服务已启动，127.0.0.1:$PORT_NUM 可连接。配置文件：$ini"
     exit 0

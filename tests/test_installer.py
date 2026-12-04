@@ -88,6 +88,7 @@ stat() {
 }
 rm() { "$GNU_RM" "$@"; }
 realpath() { "$GNU_REALPATH" "$@"; }
+mktemp() { "$GNU_MKTEMP" "$@"; }
 bash() {
   if [[ $1 == -c ]]; then return 0; fi
   case "${1##*/}" in
@@ -126,6 +127,7 @@ class Installer(unittest.TestCase):
             media.chmod(0o755)
             src = SCRIPT.read_text()
             for path, name in {
+                '/var/log/dm8-install-': 'dm8-install-log-',
                 '/etc/os-release': 'os-release', '/run/systemd/system': '.',
                 '/proc/meminfo': 'meminfo', '/root/dm8-initial-passwords': 'passwords',
                 '/run/lock/install-dm8.lock': 'lock', '/etc/dm_svc.conf': 'svc.conf',
@@ -140,7 +142,7 @@ class Installer(unittest.TestCase):
                        DM_PATH=str(home), DM_INSTALL_TMPDIR=str(root), SCENARIO=scenario,
                        DM_MEDIA_NAME='dm8_20240116_x86_rh7_64.iso',
                        TEST_CPU='x86_64', TEST_CORES='2', TEST_FREE=str(17 * 1024**2))
-            for tool in ('od', 'stat', 'rm', 'realpath'):
+            for tool in ('od', 'stat', 'rm', 'realpath', 'mktemp'):
                 env['GNU_' + tool.upper()] = shutil.which('g' + tool) or shutil.which(tool)
             if scenario.startswith('split'):
                 for name in ('tmpfs', 'datafs'):
@@ -208,6 +210,18 @@ class Installer(unittest.TestCase):
             self.assertEqual(p.stderr.count(notice), int(success))
             if success:
                 self.assertTrue(p.stderr.rstrip().endswith('验证备份恢复及故障切换方案。'.encode()))
+            logs = list(root.glob('dm8-install-log-*.log'))
+            expected_log = not checking and scenario != 'truncated_pipe'
+            self.assertEqual(len(logs), int(expected_log))
+            if logs:
+                self.assertEqual(logs[0].stat().st_mode & 0o777, 0o600)
+                output = logs[0].read_bytes()
+                self.assertIn('本脚本仅适用于开发环境'.encode(), output)
+                self.assertEqual(b'SYSDBA=' in output, success)
+                if success:
+                    for line in (root / 'passwords').read_bytes().splitlines():
+                        self.assertIn(line, output.splitlines())
+                        self.assertNotIn(line.split(b'=', 1)[1], p.stdout + p.stderr)
             if success or scenario == 'stuck':
                 self.assertTrue((root / 'passwords').exists(), p.stderr)
                 self.assertEqual((root / 'passwords').stat().st_mode & 0o777, 0o600)
