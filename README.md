@@ -71,7 +71,7 @@ sudo env DM_MEDIA_NAME=dm8_20240116_x86_rh7_64.iso \
 每次安装使用一个全新的软件目录和实例数据目录，已存在的目录（包括空目录）会导致安装退出。省略 `DM_DATA_DIR` 时使用 `$DM_INSTALL_DIR/data`。同机实例须使用不同的实例名、端口和互不重叠的安装布局；不同版本可分别传入对应版本的本地介质。
 
 ```bash
-sudo env DM_INSTALL_DIR=/opt/dm8-v2 INSTANCE_NAME=APP02 PORT_NUM=5528 \
+sudo env DM_INSTALL_DIR=/opt/dm8_v2 INSTANCE_NAME=APP02 PORT_NUM=5528 \
   bash install-dameng-dm8-standalone-linux.sh /mnt/second-version/DMInstall.bin
 sudo env INSTANCE_NAME=APP02 bash uninstall-dameng-dm8-standalone-linux.sh --check
 ```
