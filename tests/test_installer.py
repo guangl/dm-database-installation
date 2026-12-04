@@ -18,7 +18,10 @@ curl() {
   local last
   for last in "$@"; do :; done
   case $last in
-    https://raw.githubusercontent.com/guangl/dm-database-installation/media-catalog/catalog.json) cat "$ROOT/catalog";;
+    https://raw.githubusercontent.com/guangl/dm-database-installation/media-catalog/catalog.json)
+      [[ $SCENARIO != online_api_check ]] || return 28
+      cat "$ROOT/catalog";;
+    https://api.github.com/repos/guangl/dm-database-installation/contents/catalog.json*) cat "$ROOT/catalog";;
     https://download.dameng.com/*)
       case " $* " in
         *" --head "*) printf 'content-length: %s\r\n' "$(wc -c < "$ROOT/archive" | tr -d ' ')";;
@@ -158,7 +161,7 @@ class Installer(unittest.TestCase):
             if scenario == 'low_disk':
                 env['TEST_FREE'] = str(17 * 1024**2 - 1)
             success = scenario in ('success', 'iso', 'online', 'online_bin', 'online_direct_iso', 'online_direct_bin', 'online_debian')
-            checking = scenario in ('check', 'split_ok', 'split_low', 'online_check')
+            checking = scenario in ('check', 'split_ok', 'split_low', 'online_check', 'online_api_check')
             online = scenario.startswith('online')
             if online or scenario.startswith('iso'):
                 image_name = 'dm8_20261109_x86_CentOS7_64.iso'
@@ -203,7 +206,7 @@ class Installer(unittest.TestCase):
                 if scenario == 'truncated_pipe':
                     input_bytes = input_bytes[:input_bytes.rindex(b'} </dev/null')]
             p = subprocess.run(args, input=input_bytes, env=env, capture_output=True, timeout=10)
-            self.assertEqual(p.returncode == 0, (success or scenario in ('check', 'split_ok', 'online_check')), p.stderr)
+            self.assertEqual(p.returncode == 0, (success or scenario in ('check', 'split_ok', 'online_check', 'online_api_check')), p.stderr)
             notice = '【安装完成】本实例仅供开发和联调，禁止用于生产环境。'.encode()
             self.assertEqual(p.stderr.count(notice), int(success))
             if success:
@@ -248,7 +251,7 @@ class Installer(unittest.TestCase):
             for scenario in ('check', 'wrong_os', 'wrong_cpu', 'low_cpu', 'low_memory',
                              'low_disk', 'split_ok', 'split_low', 'media_failure', 'sql_failure', 'stuck', 'success', 'iso',
                              'iso_failure', 'online', 'online_check', 'online_bin', 'online_bad_hash',
-                             'online_unmatched', 'online_direct_bin', 'online_direct_iso', 'online_debian', 'truncated_pipe'):
+                             'online_unmatched', 'online_api_check', 'online_direct_bin', 'online_direct_iso', 'online_debian', 'truncated_pipe'):
                 with self.subTest(shell=shell, scenario=scenario):
                     self.exercise(shell, scenario)
 
