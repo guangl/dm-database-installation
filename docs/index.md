@@ -63,6 +63,8 @@ sudo env DM_MEDIA_NAME=dm8_20240116_x86_rh7_64.iso \
 
 ## 初始密码和回退
 
+每次以 root 实际安装都会生成独立日志 `/var/log/dm8-install-YYYYMMDD-XXXXXXXX.log`，终端会打印确切路径。日志记录预检、安装及回退输出；服务就绪并完成初始密码设置后，还会写入 `SYSDBA=...` 和 `SYSAUDITOR=...` 两行明文初始密码。日志由 root 持有，权限为 `0600`，改密后仍保留安装时的值。排障时请只分享已脱敏的片段。`--check` 仅向终端输出。
+
 SYSDBA 和 SYSAUDITOR 分别使用独立随机密码。安装时设置初始密码过期，首次登录请按提示改密。查看初始凭据和默认服务状态：
 
 ```bash
