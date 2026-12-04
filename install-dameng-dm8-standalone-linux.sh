@@ -20,6 +20,7 @@ DB_NAME=${DB_NAME:-DAMENG}
 INSTANCE_NAME=${INSTANCE_NAME:-DMSERVER}
 PORT_NUM=${PORT_NUM:-5236}
 CHARSET=${CHARSET:-1}                # 0 GB18030，1 UTF-8
+AUTO_ADJ_PARA=${AUTO_ADJ_PARA:-0}     # 0 关闭 INI 参数自动调优，1 开启
 CASE_SENSITIVE=${CASE_SENSITIVE:-Y}  # Y 或 N
 readonly PAGE_SIZE=32                # 固定 32 KB
 readonly EXTENT_SIZE=32              # 固定每簇 32 页
@@ -76,6 +77,7 @@ validate_settings() {
   [[ $PORT_NUM =~ $valid_port ]] && (( PORT_NUM <= 65535 )) || die "端口应为 1–65535"
   # 建库时会把该值原样写入安装 XML。本脚本只接受 0（GB18030）和 1（UTF-8）。
   [[ $CHARSET == [01] ]] || die "CHARSET 仅支持 0（GB18030）或 1（UTF-8）"
+  [[ $AUTO_ADJ_PARA == [01] ]] || die "AUTO_ADJ_PARA 应为 0 或 1"
   [[ $CASE_SENSITIVE == [YN] ]] || die "CASE_SENSITIVE 应为 Y 或 N"
 
   log_element=''
@@ -821,6 +823,7 @@ write_install_config() {
     <INSTANCE_NAME>$INSTANCE_NAME</INSTANCE_NAME>
     <PORT_NUM>$PORT_NUM</PORT_NUM>
     <CHARSET>$CHARSET</CHARSET>
+    <AUTO_ADJ_PARA>$AUTO_ADJ_PARA</AUTO_ADJ_PARA>
     <CASE_SENSITIVE>$CASE_SENSITIVE</CASE_SENSITIVE>
     <PAGE_SIZE>$PAGE_SIZE</PAGE_SIZE>
     <EXTENT_SIZE>$EXTENT_SIZE</EXTENT_SIZE>
