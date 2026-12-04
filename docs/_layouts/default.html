@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>{{ page.title | escape }} · DM8 部署手册</title>
+  <meta name="description" content="{{ page.summary | escape }}">
+  <link rel="stylesheet" href="{{ '/assets/handbook.css' | relative_url }}">
+  <script defer src="{{ '/assets/handbook.js' | relative_url }}"></script>
+</head>
+<body>
+  <a class="skip" href="#content">跳到正文</a>
+  <header class="bar"><div class="wrap top">
+    <a class="brand" href="{{ '/' | relative_url }}"><span class="mark" aria-hidden="true">▤</span> DM8 <span class="brand-sub">部署手册</span></a>
+    <nav aria-label="主导航">
+      <a href="{{ '/' | relative_url }}" {% if page.section == 'install' %}aria-current="page"{% endif %}>安装指南</a>
+      <a href="{{ '/exit-codes.html' | relative_url }}" {% if page.section == 'errors' %}aria-current="page"{% endif %}>故障排查</a>
+      <a class="repo" href="https://github.com/guangl/dm-database-installation">GitHub ↗</a>
+    </nav>
+  </div></header>
+  <main id="content" class="wrap">
+    <section class="hero" aria-labelledby="page-title">
+      <div class="hero-copy">
+        <h1 id="page-title">{{ page.headline }}</h1>
+        <p>{{ page.summary }}</p>
+        <a class="action" href="#{{ page.first_id }}">{{ page.action }} <span aria-hidden="true">↓</span></a>
+      </div>
+      <div class="drawing" aria-hidden="true"><div class="stack"><i></i><i></i><i></i><i></i></div></div>
+    </section>
+    <div class="reader">
+      <aside class="contents" hidden><details open><summary>本页目录</summary><nav id="toc" aria-label="本页目录"></nav></details></aside>
+      <article>{{ content }}</article>
+    </div>
+  </main>
+  <footer class="wrap"><span>DM8 部署手册</span><a href="https://github.com/guangl/dm-database-installation/blob/main/LICENSE">内部开发使用许可 ↗</a></footer>
+</body>
+</html>
