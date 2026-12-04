@@ -5,7 +5,14 @@
 {
 set -euo pipefail
 set +x
-die() { echo "$*" >&2; exit 1; }
+exec 3>&2
+install_log=''
+stage='预检'
+report() {
+  printf '%s\n' "$@" >&3
+  if [[ -n $install_log ]]; then printf '%s\n' "$@" >> "$install_log"; fi
+}
+die() { report "$*"; exit 1; }
 # 可直接修改默认值，或以 sudo env 传入同名变量。
 DM_INSTALL_DIR=${DM_INSTALL_DIR:-}    # 留空使用 dmdba 主目录下的 dmdbms
 DM_DATA_DIR=${DM_DATA_DIR:-}          # 留空使用软件目录下的 data
@@ -23,10 +30,11 @@ if [[ ${1:-} == --check ]]; then check_only=1; shift; fi
 if (( ! check_only )) && (( EUID == 0 )) && [[ $(uname -s) == Linux ]]; then
   install_log=$(mktemp --suffix=.log "/var/log/dm8-install-$(date +%Y%m%d)-XXXXXXXX")
   printf '本次安装日志（含初始密码）：%s\n' "$install_log" >&2
-  exec > >(tee -a "$install_log") 2> >(tee -a "$install_log" >&2)
+  exec >> "$install_log" 2>&1
+  trap 'rc=$?; if (( rc )); then report "预检失败（退出码 $rc），详情见 $install_log"; fi' EXIT
   printf '安装开始：%s\n' "$(date '+%Y-%m-%d %H:%M:%S %z')"
 fi
-printf '%s\n' '本脚本仅适用于开发环境，禁止用于生产环境。' >&2
+report '本脚本仅适用于开发环境，禁止用于生产环境。'
 [[ $# -le 1 ]] || die "用法：$0 [--check] [DMInstall.bin 或 ISO 路径]"
 valid_name='^[A-Za-z][A-Za-z0-9_]{0,31}$'
 valid_port='^[1-9][0-9]{0,4}$'
@@ -66,11 +74,10 @@ case $cpu in
   *) die "脚本尚无 $cpu 的 DM8 介质匹配规则" ;;
 esac
 [[ -d /run/systemd/system ]] || die "需要正在运行的 systemd"
-# 这些只读接口与 eco.dameng.com 的开发版下载页面相同。
-catalog=https://eco.dameng.com/eco-download-server/cpu/os/table
+catalog=https://raw.githubusercontent.com/guangl/dm-database-installation/media-catalog/catalog.json
 fetch() { curl --fail --silent --show-error --proto '=https' --connect-timeout 15 --retry 2 "$@"; }
 resolve_download() {
-  local product model_text os_label ids relative
+  local product model_text os_label
   case $cpu in
     x86_64) product=X86 ;;
     aarch64|loongarch64)
@@ -99,26 +106,19 @@ resolve_download() {
       if [[ -n $service_pack ]]; then os_label="$os_label $service_pack"; fi ;;
     *) os_label="$os_id$version" ;;
   esac
-  ids=$(fetch "$catalog/page/data" | python3 -c '
-import json, sys
+  fetch "$catalog" | python3 -c '
+import json, re, sys
 cpu, os_name = [x.casefold().strip() for x in sys.argv[1:]]
-doc = json.load(sys.stdin)
-matches = [(g["dbVersion"], c["cpuId"], o["id"])
-           for g in doc["result"]["dm8Data"] if g["dbVersionName"] == "DM8"
-           for c in g["dataSelectInfos"] if c["cpuName"].strip().casefold() == cpu
-           for o in c.get("osInfos", []) if o["name"].strip().casefold() == os_name]
-if len(matches) != 1 or not all(str(x).isdigit() for x in matches[0]):
+rows = json.load(sys.stdin)
+matches = [r["url"] for r in rows if r["version"] == "DM8"
+           and r["cpu"].casefold() == cpu and r["os"].casefold() == os_name]
+if len(matches) != 1:
     sys.exit("官方目录中没有唯一匹配项：%s / %s" % (cpu, os_name))
-print("/".join(map(str, matches[0])))
-' "$product" "$os_label") || return 1
-  relative=$(fetch "$catalog/download/$ids" | python3 -c '
-import json, sys
-doc = json.load(sys.stdin)
-if doc.get("success") is not True: sys.exit("官方接口未返回下载地址")
-print(doc["result"]["url"])') || return 1
-  local official_path='^/eco/adapter/DM8/[A-Za-z0-9._/-]+$'
-  [[ $relative =~ $official_path && $relative != *..* ]] || die "官方接口返回了不可识别的下载路径"
-  printf 'https://download.dameng.com%s' "$relative"
+url = matches[0]
+if not re.fullmatch(r"https://download[.]dameng[.]com/eco/adapter/DM8/[A-Za-z0-9._/-]+", url) or ".." in url:
+    sys.exit("目录中含不可识别的下载地址")
+print(url)
+' "$product" "$os_label"
 }
 
 media=''
@@ -275,6 +275,7 @@ check_space() {
 check_space "$(((download_bytes + 1048575) / 1048576))"
 if (( check_only )); then exit 0; fi
 (( EUID == 0 )) || die "请以 root 执行安装"
+report "平台与资源预检通过：$os_id $version / $cpu"
 xml_text() { printf '%s' "$1" | sed 's/\&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
 unit="DmService${INSTANCE_NAME}.service"
 exec 9>/run/lock/install-dm8.lock
@@ -339,14 +340,16 @@ finish() {
   if [[ -n $config ]]; then rm -f -- "$config" || failed=1; fi
   if (( rc == 0 )); then
     if (( failed == 0 )); then
-      printf '\n%s\n%s\n%s\n' \
+      report \
         '【安装完成】本实例仅供开发和联调，禁止用于生产环境。' \
         '本次部署为单机实例。主机发生故障时，业务连接会中断。' \
-        '生产部署须按业务负载规划容量，配置访问控制和监控告警，并验证备份恢复及故障切换方案。' >&2
+        '生产部署须按业务负载规划容量，配置访问控制和监控告警，并验证备份恢复及故障切换方案。'
+    else
+      report "临时资源清理失败，详情见 $install_log"
     fi
     exit "$failed"
   fi
-  echo "安装失败（退出码 ${rc}），正在回退。" >&2
+  report "${stage}失败（退出码 ${rc}），正在回退。详情见 $install_log"
   if (( registration_started )); then remove_unit "$unit" || { echo "无法注销服务：$unit" >&2; failed=1; }; fi
   if (( root_started )); then remove_unit DmAPService.service || { echo "无法注销 DmAPService.service" >&2; failed=1; }; fi
   if (( failed == 0 && root_started )); then rm -f -- "$svc_config" || failed=1; fi
@@ -377,9 +380,9 @@ finish() {
   if (( failed == 0 && made_group )); then groupdel dinstall || failed=1; fi
   if (( failed == 0 && made_credentials )); then rm -f -- "$credentials" || failed=1; fi
   if (( failed )); then
-    echo "回退未完成，请核查上述错误以及 ${unit}、DmAPService、${home:-}、${data:-} 和 ${credentials}。" >&2
+    report "回退未完成，请查看 $install_log"
   else
-    echo "本次安装已回退。" >&2
+    report "本次安装已回退。"
   fi
   exit "$rc"
 }
@@ -402,7 +405,8 @@ if [[ -n $url || $media_type == iso ]]; then
 fi
 if [[ -n $url ]]; then
   media=$media_dir/package
-  printf '正在下载达梦开发版（%s MiB）……\n' "$(((download_bytes + 1048575) / 1048576))" >&2
+  stage='下载官方介质'
+  report "正在下载达梦开发版（$(((download_bytes + 1048575) / 1048576)) MiB）……"
   fetch -o "$media" "$url"
   [[ $(stat -c %s -- "$media") == "$download_bytes" ]] || die "官方介质下载大小不符"
   if [[ $media_type == bin ]]; then chmod 0755 "$media"; fi
@@ -438,6 +442,7 @@ with zipfile.ZipFile(os.path.join(directory, "package")) as archive:
                 sys.exit("官方 ZIP 内的介质 SHA256 校验失败")
 PYZIP
   }
+  stage='解包与校验'
   payload=$(zip_payload inspect)
   media_type=${payload%% *}
   payload_bytes=${payload#* }
@@ -456,6 +461,7 @@ if [[ $media_type == iso ]]; then
   [[ -f $media ]] || die "ISO 根目录缺少 DMInstall.bin"
 fi
 check_binary
+stage='准备账户和安装目录'
 
 if ! getent group dinstall >/dev/null; then
   groupadd dinstall
@@ -533,7 +539,11 @@ cat > "$config" <<XML
 </DATABASE>
 XML
 chown dmdba "$config"
+stage='安装软件并初始化数据库'
+report "${stage}：$DB_NAME"
 runuser -u dmdba -- "$media" -q "$config"
+stage='注册和启动服务'
+report "正在注册并启动 $unit"
 root_started=1
 bash "$home/script/root/root_installer.sh"
 ini=$data/$DB_NAME/dm.ini
@@ -544,6 +554,7 @@ systemctl daemon-reload
 systemctl enable --now "$unit"
 for ((i=0; i<60; i++)); do
   if systemctl is-active --quiet "$unit" && bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$1"' _ "$PORT_NUM" 2>/dev/null; then
+    stage='设置初始密码过期'
     for account in SYSAUDITOR SYSDBA; do
       password=$auditor
       [[ $account != SYSDBA ]] || password=$dba
@@ -554,11 +565,11 @@ ALTER USER "$account" PASSWORD EXPIRE;
 EXIT
 SQL
     done
-    # 凭据只追加到本次安装的私有日志，避免通过 tee 输出到终端。
+    # 凭据只追加到本次安装的私有日志。
     printf '\n[本次安装生成的初始密码（明文）]\nSYSDBA=%s\nSYSAUDITOR=%s\n' "$dba" "$auditor" >> "$install_log"
     echo "安装日志：$install_log"
     echo "初始密码保存在 ${credentials}，首次登录请改密。"
-    echo "服务已启动，127.0.0.1:$PORT_NUM 可连接。配置文件：$ini"
+    report "服务已启动，127.0.0.1:$PORT_NUM 可连接。配置文件：$ini"
     exit 0
   fi
   sleep 1

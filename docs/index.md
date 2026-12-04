@@ -24,7 +24,11 @@ curl -fsSL https://raw.githubusercontent.com/guangl/dm-database-installation/mai
 curl -fsSL https://raw.githubusercontent.com/guangl/dm-database-installation/main/install-dameng-dm8-standalone-linux.sh | bash -s -- --check
 ```
 
-在线模式需要 curl、Python 3 和到 eco.dameng.com、download.dameng.com 的 HTTPS 连接。脚本按官方目录实时匹配；找不到唯一适配版本会报错。官方 ZIP 会被解出唯一的 ISO 或 DMInstall.bin，有随包 SHA256 时会校验。下载使用 DM_INSTALL_TMPDIR，下载前按包大小检查空间，解包前按包中载荷的实际大小复查。[达梦开发版下载](https://eco.dameng.com/download/)
+在线安装及预检读取 GitHub 上的安装包目录，需要 curl、Python 3 及到 raw.githubusercontent.com、download.dameng.com 的 HTTPS 连接。每次运行只查询 GitHub 快照，并向所选文件地址核对大小。本地介质模式跳过在线选包。
+
+GitHub Action 每天北京时间 **03:17** 同步达梦下载页当前列出的全部数据库安装包组合，包含 DM7、DM8 和 Docker 镜像。目录保存版本、平台、CPU、系统及官方链接；供本脚本安装的条目限于匹配的 DM8 Linux 版本。全部解析成功后才发布，链接有变化时保留 Git 提交记录。可手动运行工作流刷新。[安装包目录 JSON](https://github.com/guangl/dm-database-installation/blob/media-catalog/catalog.json) · [同步记录](https://github.com/guangl/dm-database-installation/actions/workflows/media-catalog.yml)
+
+官方 ZIP 会被解出唯一的 ISO 或 DMInstall.bin，有随包 SHA256 时会校验。下载使用 DM_INSTALL_TMPDIR，下载前按包大小检查空间，解包前按包中载荷的实际大小复查。[达梦开发版下载](https://eco.dameng.com/download/)
 
 **已有本地介质时**，在项目目录中可直接向脚本传入 ISO 或 DMInstall.bin。ISO 会被只读挂载，安装结束或可处理的失败退出时自动卸载；已挂载的 BIN 可直接运行。两种形式均支持 Bash、Zsh 和 `--check`。
 
@@ -63,7 +67,7 @@ sudo env DM_MEDIA_NAME=dm8_20240116_x86_rh7_64.iso \
 
 ## 初始密码和回退
 
-每次以 root 实际安装都会生成独立日志 `/var/log/dm8-install-YYYYMMDD-XXXXXXXX.log`，终端会打印确切路径。日志记录预检、安装及回退输出；服务就绪并完成初始密码设置后，还会写入 `SYSDBA=...` 和 `SYSAUDITOR=...` 两行明文初始密码。日志由 root 持有，权限为 `0600`，改密后仍保留安装时的值。排障时请只分享已脱敏的片段。`--check` 仅向终端输出。
+每次以 root 实际安装都会生成独立日志 `/var/log/dm8-install-YYYYMMDD-XXXXXXXX.log`，终端会打印确切路径。实际安装时，终端只显示关键阶段、结果和故障提示。完整预检、安装程序和回退输出写入日志；服务就绪并完成初始密码设置后，还会写入 `SYSDBA=...` 和 `SYSAUDITOR=...` 两行明文初始密码。日志由 root 持有，权限为 `0600`，改密后仍保留安装时的值。排障时请只分享已脱敏的片段。`--check` 仅向终端输出。
 
 SYSDBA 和 SYSAUDITOR 分别使用独立随机密码。安装时设置初始密码过期，首次登录请按提示改密。查看初始凭据和默认服务状态：
 

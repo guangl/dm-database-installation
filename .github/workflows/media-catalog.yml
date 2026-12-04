@@ -1,0 +1,39 @@
+name: 同步达梦安装包目录
+on:
+  schedule:
+    - cron: '17 19 * * *' # 北京时间 03:17
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: dm-media-catalog
+  cancel-in-progress: false
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: 获取官方目录和安装包链接
+        run: python3 scripts/sync_catalog.py "$RUNNER_TEMP/catalog.json"
+      - name: 发布有变化的目录
+        shell: bash
+        run: |
+          if git ls-remote --exit-code --heads origin media-catalog >/dev/null; then
+            git fetch --depth=1 origin refs/heads/media-catalog
+            git switch -C media-catalog FETCH_HEAD
+          elif [[ $? == 2 ]]; then
+            git switch --orphan media-catalog
+          else
+            exit 1
+          fi
+          cp "$RUNNER_TEMP/catalog.json" catalog.json
+          git add catalog.json
+          if git diff --cached --quiet; then
+            echo '官方目录没有变化。'
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "Sync official DM media catalog"
+          git push origin HEAD:refs/heads/media-catalog
