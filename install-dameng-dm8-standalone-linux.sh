@@ -77,7 +77,7 @@ esac
 catalog=https://raw.githubusercontent.com/guangl/dm-database-installation/media-catalog/catalog.json
 fetch() { curl --fail --silent --show-error --proto '=https' --connect-timeout 15 --retry 2 "$@"; }
 resolve_download() {
-  local product model_text os_label
+  local product model_text os_label snapshot
   case $cpu in
     x86_64) product=X86 ;;
     aarch64|loongarch64)
@@ -106,7 +106,11 @@ resolve_download() {
       if [[ -n $service_pack ]]; then os_label="$os_label $service_pack"; fi ;;
     *) os_label="$os_id$version" ;;
   esac
-  fetch "$catalog" | python3 -c '
+  if ! snapshot=$(fetch --retry 0 --max-time 10 "$catalog"); then
+    snapshot=$(fetch --max-time 15 -H 'Accept: application/vnd.github.raw+json' \
+      'https://api.github.com/repos/guangl/dm-database-installation/contents/catalog.json?ref=media-catalog') || return 1
+  fi
+  printf '%s' "$snapshot" | python3 -c '
 import json, re, sys
 cpu, os_name = [x.casefold().strip() for x in sys.argv[1:]]
 rows = json.load(sys.stdin)

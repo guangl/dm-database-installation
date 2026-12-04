@@ -15,9 +15,9 @@ curl -fsSL https://raw.githubusercontent.com/guangl/dm-database-installation/mai
 curl -fsSL https://raw.githubusercontent.com/guangl/dm-database-installation/main/install-dameng-dm8-standalone-linux.sh | bash -s -- --check
 ```
 
-在线安装及预检读取 GitHub 上的安装包目录，需要 curl、Python 3 及到 raw.githubusercontent.com、download.dameng.com 的 HTTPS 连接。每次运行只查询 GitHub 快照，并向所选文件地址核对大小。本地介质模式跳过在线选包。
+在线安装及预检读取 GitHub 上的安装包目录，需要 curl、Python 3 及到 GitHub 和 download.dameng.com 的 HTTPS 连接（目录优先从 raw.githubusercontent.com 读取，超时或访问失败时改从 api.github.com 读取同一份文件）。每次运行只查询 GitHub 快照，并向所选文件地址核对大小。本地介质模式跳过在线选包。
 
-GitHub Action 每天北京时间 **03:17** 同步达梦下载页当前列出的全部数据库安装包组合，包含 DM7、DM8 和 Docker 镜像。目录保存版本、平台、CPU、系统及官方链接；供本脚本安装的条目限于匹配的 DM8 Linux 版本。全部解析成功后才发布，链接有变化时保留 Git 提交记录。可手动运行工作流刷新。[安装包目录 JSON](https://github.com/guangl/dm-database-installation/blob/media-catalog/catalog.json) · [同步记录](https://github.com/guangl/dm-database-installation/actions/workflows/media-catalog.yml)
+GitHub Action 每天北京时间 **03:17** 同步达梦下载页当前列出的 DM8 原生安装包，覆盖各 CPU 和操作系统组合。目录保存版本、平台、CPU、系统及官方链接；供本脚本安装的条目限于匹配的 DM8 Linux 版本。全部解析成功后才发布，链接有变化时保留 Git 提交记录。可手动运行工作流刷新。[安装包目录 JSON](https://github.com/guangl/dm-database-installation/blob/media-catalog/catalog.json) · [同步记录](https://github.com/guangl/dm-database-installation/actions/workflows/media-catalog.yml)
 
 官方 ZIP 会被解出唯一的 ISO 或 DMInstall.bin，有随包 SHA256 时会校验。下载使用 DM_INSTALL_TMPDIR，下载前按包大小检查空间，解包前按包中载荷的实际大小复查。[达梦开发版下载](https://eco.dameng.com/download/)
 
