@@ -193,6 +193,10 @@ class Installer(unittest.TestCase):
                 env['SCENARIO'] = 'success'
             p = subprocess.run(args, env=env, capture_output=True, timeout=10)
             self.assertEqual(p.returncode == 0, (success or scenario in ('check', 'split_ok', 'online_check')), p.stderr)
+            notice = '【安装完成】本实例仅供开发和联调，禁止用于生产环境。'.encode()
+            self.assertEqual(p.stderr.count(notice), int(success))
+            if success:
+                self.assertTrue(p.stderr.rstrip().endswith('验证备份恢复及故障切换方案。'.encode()))
             if success or scenario == 'stuck':
                 self.assertTrue((root / 'passwords').exists(), p.stderr)
                 self.assertEqual((root / 'passwords').stat().st_mode & 0o777, 0o600)

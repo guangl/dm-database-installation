@@ -321,7 +321,15 @@ finish() {
     if (( ! failed )); then rm -rf --one-file-system -- "$media_dir" || failed=1; fi
   fi
   if [[ -n $config ]]; then rm -f -- "$config" || failed=1; fi
-  if (( rc == 0 )); then exit "$failed"; fi
+  if (( rc == 0 )); then
+    if (( failed == 0 )); then
+      printf '\n%s\n%s\n%s\n' \
+        '【安装完成】本实例仅供开发和联调，禁止用于生产环境。' \
+        '本次部署为单机实例。主机发生故障时，业务连接会中断。' \
+        '生产部署须按业务负载规划容量，配置访问控制和监控告警，并验证备份恢复及故障切换方案。' >&2
+    fi
+    exit "$failed"
+  fi
   echo "安装失败（退出码 ${rc}），正在回退。" >&2
   if (( registration_started )); then remove_unit "$unit" || { echo "无法注销服务：$unit" >&2; failed=1; }; fi
   if (( root_started )); then remove_unit DmAPService.service || { echo "无法注销 DmAPService.service" >&2; failed=1; }; fi
