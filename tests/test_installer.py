@@ -18,8 +18,7 @@ curl() {
   local last
   for last in "$@"; do :; done
   case $last in
-    */page/data) cat "$ROOT/catalog";;
-    */download/32/0/105) cat "$ROOT/link";;
+    https://raw.githubusercontent.com/guangl/dm-database-installation/media-catalog/catalog.json) cat "$ROOT/catalog";;
     https://download.dameng.com/*)
       case " $* " in
         *" --head "*) printf 'content-length: %s\r\n' "$(wc -c < "$ROOT/archive" | tr -d ' ')";;
@@ -101,6 +100,7 @@ bash() {
 '''
 MEDIA = '''#!/bin/sh
 set -eu
+echo vendor-install-detail
 cp "$2" "$ROOT/observed.xml"
 [ "$SCENARIO" != media_failure ] || exit 21
 mkdir -p "$DM_PATH/data/DAMENG" "$DM_PATH/bin"
@@ -169,11 +169,6 @@ class Installer(unittest.TestCase):
                 disk.write_bytes(bytes(32769) + b'CD001')
                 env['TEST_FREE'] = str(20 * 1024**2)
                 if online:
-                    cpus = [{'cpuId': '0', 'cpuName': 'X86', 'osInfos': [{'id': '105', 'name': 'CentOS7'}]}]
-                    if scenario == 'online_debian':
-                        cpus[0]['osInfos'][0]['name'] = 'rhel7'
-                    group = {'dbVersionName': 'DM8', 'dbVersion': '32', 'dataSelectInfos': cpus}
-                    (root / 'catalog').write_text(json.dumps({'result': {'dm8Data': [group]}}))
                     url = '/eco/adapter/DM8/202611/' + image_name.replace('.iso', '.zip')
                     with zipfile.ZipFile(root / 'archive', 'w') as package:
                         payload = media if scenario == 'online_bin' else disk
@@ -188,7 +183,10 @@ class Installer(unittest.TestCase):
                         shutil.copyfile(direct, root / 'archive')
                     if scenario == 'online_unmatched':
                         (root / 'os-release').write_text('ID=centos\nVERSION_ID=8\n')
-                    (root / 'link').write_text(json.dumps({'success': True, 'result': {'url': url}}))
+                    row = dict(version='DM8', cpu='X86',
+                               os='rhel7' if scenario == 'online_debian' else 'CentOS7',
+                               url='https://download.dameng.com' + url)
+                    (root / 'catalog').write_text(json.dumps([row]))
                 else:
                     media = disk
             args = [shell, str(entry)]
@@ -219,6 +217,9 @@ class Installer(unittest.TestCase):
                 self.assertIn('本脚本仅适用于开发环境'.encode(), output)
                 self.assertEqual(b'SYSDBA=' in output, success)
                 if success:
+                    self.assertIn(b'vendor-install-detail', output)
+                    self.assertNotIn(b'vendor-install-detail', p.stdout + p.stderr)
+                    self.assertIn('正在注册并启动'.encode(), p.stderr)
                     for line in (root / 'passwords').read_bytes().splitlines():
                         self.assertIn(line, output.splitlines())
                         self.assertNotIn(line.split(b'=', 1)[1], p.stdout + p.stderr)
