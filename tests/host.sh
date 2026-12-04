@@ -40,7 +40,7 @@ getent() {
   case "$1" in
     passwd) [[ -f "$ROOT/user" ]] || return 2
       printf 'dmdba:x:1200:1200::%s/dmdba:/bin/bash\n' "$ROOT" ;;
-    group) test -f "$ROOT/group" ;;
+    group) [[ -f "$ROOT/group" ]] || return 2; echo dinstall:x:1200: ;;
   esac
 }
 id() {

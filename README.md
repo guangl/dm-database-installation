@@ -107,9 +107,11 @@ sudo bash uninstall-dameng-dm8-standalone-linux.sh --check
 sudo bash uninstall-dameng-dm8-standalone-linux.sh --yes
 ```
 
-省略参数时只预检。自定义安装须在两条命令中通过 `sudo env` 传入安装时使用的 `DM_INSTALL_DIR`、`DM_DATA_DIR`、`DB_NAME` 和 `INSTANCE_NAME`。脚本核对实例配置与 systemd 服务的启动路径，检测到其他达梦服务时中止。注销实例和 DmAPService 后，以 dmdba 身份调用安装目录中的 `uninstall.sh -i`，并检查 dmserver 已移除、原 dm.ini 仍在。[达梦命令行卸载说明](https://eco.dameng.com/document/dm/zh-cn/pm/install-uninstall.html)
+省略参数时只预检。**`--yes` 会永久删除该实例的全部数据，包括安装后新增的表。** 安装器将本次创建的目录、初始凭据、安装日志、系统配置和账户归属记录在仅 root 可访问的 `/var/lib/dm8-standalone-install`。自定义软件目录、外置数据目录和实例名会从该记录读取。请保留记录直到卸载完成。
 
-脚本保留 dmdba、dinstall、安装日志和初始凭据，不递归清理数据目录。再次安装前，请归档原数据及凭据，并核对遗留的软件目录和 `/etc/dm_svc.conf`，安装脚本会拒绝覆盖已有路径。
+卸载器核对实例、共享服务和目录身份，注销 systemd 服务，然后直接清理记录中的资源。仅本次创建的 dmdba 和 dinstall 会被删除。已有主目录的 `.bash_profile` 会恢复，用户在安装后又修改过该文件时，预检会报告冲突。下载到临时目录的介质由安装器清理，用户提供的原始介质继续保留。卸载中断后可重新执行同一命令。
+
+**旧版安装没有归属记录**，脚本会在停服前退出。请先备份需要的数据，核对并注销该实例服务，在软件目录以 dmdba 身份交互运行厂商的 `./uninstall.sh -i`，逐个回答提示。根据厂商提示检查并运行 root 清理脚本，再根据原安装日志核对数据目录、凭据及账户的归属。[达梦命令行卸载说明](https://eco.dameng.com/document/dm/zh-cn/pm/install-uninstall.html)
 
 ## 退出码与排查
 

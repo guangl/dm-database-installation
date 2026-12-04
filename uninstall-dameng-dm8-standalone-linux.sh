@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 单机开发环境。整段输入解析完成后才执行，避免截断的下载开始停服。
 
-set -eu
+set -euo pipefail
 script_name=$0
 
 die() {
@@ -26,40 +26,46 @@ parse_args() {
   (( $# <= 1 )) || die '只接受一个选项。'
 }
 
-resolve_instance() {
-  local account account_home valid_name
-
-  [[ $(uname -s) == Linux ]] || die '仅支持使用 systemd 的 Linux 开发机。'
-  instance=${INSTANCE_NAME:-DMSERVER}
-  db=${DB_NAME:-DAMENG}
-  valid_name='^[A-Za-z][A-Za-z0-9_]{0,31}$'
-  [[ $instance =~ $valid_name && $db =~ $valid_name ]] || die '实例名或库名无效。'
-
-  account=$(getent passwd dmdba) || die '找不到 dmdba 账户。'
-  account_home=$(printf '%s\n' "$account" | cut -d: -f6)
-  [[ $account_home == /* && $(id -u dmdba) != 0 ]] || die 'dmdba 账户异常。'
-
-  home=$(realpath -e -- "${DM_INSTALL_DIR:-$account_home/dmdbms}") || die '软件目录不存在。'
-  data=$(realpath -e -- "${DM_DATA_DIR:-$home/data}") || die '数据目录不存在。'
-  ini=$data/$db/dm.ini
+read_record() {
+  record=/var/lib/dm8-standalone-install
+  [[ -d $record && ! -L $record && $(stat -c '%u:%a' "$record") == 0:700 ]] ||
+    die '缺少可信的安装记录。旧版安装请按 README 核对后手动卸载。'
+  [[ -f $record/complete ]] || die "安装记录不完整：$record"
+  (cd -- "$record" && sha256sum --check --status complete) || die '安装记录校验失败'
+  {
+    IFS= read -r -d '' instance && IFS= read -r -d '' db &&
+    IFS= read -r -d '' home && IFS= read -r -d '' data && IFS= read -r -d '' account_home
+  } < "$record/layout" || die '安装布局不完整'
+  [[ ${INSTANCE_NAME:-$instance} == "$instance" && ${DB_NAME:-$db} == "$db" &&
+     $(realpath -m -- "${DM_INSTALL_DIR:-$home}") == "$home" &&
+     $(realpath -m -- "${DM_DATA_DIR:-$data}") == "$data" ]] || die '参数与安装记录不符'
+  if [[ ! -f $record/removing ]]; then
+    awk -F= -v name="$instance" '
+      toupper($1) ~ /^[[:space:]]*INSTANCE_NAME[[:space:]]*$/ {
+        sub(/[;#].*/, "", $2); gsub(/[[:space:]]/, "", $2); if ($2 == name) found=1
+      }
+      END {exit !found}
+    ' "$data/$db/dm.ini" || die '实例配置与安装记录不符'
+  fi
   unit=DmService$instance.service
 }
 
-lock_for_uninstall() {
-  (( EUID == 0 )) || die '执行卸载需要 root。'
-  # 与安装脚本共用同一把锁，避免安装和卸载同时修改服务或软件目录。
-  exec 9>/run/lock/install-dm8.lock
-  flock -n 9 || die '另一个安装或卸载进程正在运行。'
-}
-
-check_instance_config() {
-  [[ -x $home/uninstall.sh && -f $home/bin/dmserver && -s $ini ]] || die "请核对安装目录、数据目录和库名：$home，$ini"
-  awk -F= -v name="$instance" '
-    toupper($1) ~ /^[[:space:]]*INSTANCE_NAME[[:space:]]*$/ {
-      sub(/[;#].*/, "", $2); gsub(/[[:space:]]/, "", $2); if ($2 == name) found=1
-    }
-    END {exit !found}
-  ' "$ini" || die "配置中的 INSTANCE_NAME 与 $instance 不符。"
+check_account() {
+  local current saved gid
+  saved=$(cat "$record/account")
+  current=$(getent passwd dmdba) || current=''
+  if [[ -n $current || ! -f $record/removing ]]; then
+    [[ -n $current && $current == "$saved" ]] || die 'dmdba 账户已改变'
+  fi
+  gid=$(getent group dinstall | cut -d: -f3) || gid=''
+  if [[ -n $gid || ! -f $record/removing ]]; then
+    [[ -n $gid && $gid == "$(cat "$record/gid")" ]] || die 'dinstall 组已改变'
+  fi
+  if [[ -f $record/remove-group && -n $gid ]]; then
+    [[ -z $(getent group dinstall | cut -d: -f4 | tr ',' '\n' | grep -vx dmdba) &&
+       -z $(getent passwd | awk -F: -v gid="$gid" '$4==gid && $1!="dmdba" {print $1}') ]] ||
+      die 'dinstall 组已有其他用户'
+  fi
 }
 
 check_shared_services() {
@@ -94,7 +100,7 @@ inspect_unit() {
 preview_services() {
   server_file=$(inspect_unit "$unit") || die "无法检查 $unit"
   ap_file=$(inspect_unit DmAPService.service) || die '无法检查 DmAPService'
-  printf '实例配置：%s\n软件目录：%s\n将注销的服务：%s %s\n' "$ini" "$home" "${server_file:-（实例服务已注销）}" "${ap_file:-（辅助服务已注销）}"
+  printf '实例配置：%s\n软件目录：%s\n将注销的服务：%s %s\n' "$data/$db/dm.ini" "$home" "${server_file:-（实例服务已注销）}" "${ap_file:-（辅助服务已注销）}"
 }
 
 remove_services() {
@@ -112,32 +118,99 @@ remove_services() {
   done
 }
 
-uninstall_software() {
-  cd -- "$home"
-  printf 'y\n' | runuser -u dmdba -- ./uninstall.sh -i
-  # 厂商卸载结束后，分别核实服务程序已移除、原实例配置仍在。
-  [[ ! -e $home/bin/dmserver ]] || die '卸载程序结束，但 dmserver 仍然存在。请检查厂商卸载输出。'
-  [[ -s $ini ]] || die "卸载后未找到原实例配置：$ini"
-  printf '软件已卸载。实例配置：%s\n' "$ini"
+check_mounts() {
+  local target=$1 id parent device root_name name rest
+  while read -r id parent device root_name name rest; do
+    printf -v name '%b' "$name"
+    [[ $name != "$target" && $name != "$target/"* ]] || die "目录含有挂载：$name"
+  done < /proc/self/mountinfo
+}
+
+# 固定父目录后再核对并操作叶节点，避免祖先目录改名后解析到别处。
+remove_object() (
+  local kind=$1 identity=$2 target=$3 leaf=${3##*/} parent
+  cd -P -- "$(dirname -- "$target")"
+  parent=$(pwd -P)
+  [[ ${parent%/}/$leaf == "$target" && ! -L $leaf &&
+     $(stat -c '%d:%i' -- "$leaf") == "$identity" ]] || die "对象已改变：$target"
+  case $kind in
+    tree) rm -rf --one-file-system -- "$leaf" ;;
+    empty) rmdir -- "$leaf" ;;
+    file) rm -f -- "$leaf" ;;
+  esac
+)
+
+process_objects() {
+  local action=$1 kind identity target
+  while IFS= read -r -d '' kind; do
+    IFS= read -r -d '' identity && IFS= read -r -d '' target || die '安装记录被截断'
+    [[ $target == /* && $target != / ]] || die '安装记录中的路径无效'
+    if [[ ! -e $target && ! -L $target ]]; then continue; fi
+    [[ $(realpath -e -- "$target") == "$target" && $(stat -c '%d:%i' -- "$target") == "$identity" ]] ||
+      die "对象已被替换：$target"
+    case $kind in
+      tree|empty) check_mounts "$target" ;;
+      file|account-home) ;;
+      *) die '无法识别安装记录中的对象';;
+    esac
+    if [[ $action == check ]]; then
+      printf '%s  %s\n' "$kind" "$target"
+    elif [[ $kind != account-home ]]; then
+      remove_object "$kind" "$identity" "$target"
+    fi
+  done < "$record/objects"
+}
+
+check_profile() {
+  [[ -f $record/restore-profile ]] || return 0
+  [[ ! -e $record/restoring-profile ]] || return 0
+  local profile=$account_home/.bash_profile hash
+  if [[ -f $record/profile.sha256 ]]; then
+    [[ -f $profile && ! -L $profile ]] || die "账户配置已改变：$profile"
+    hash=$(runuser -u dmdba -- sha256sum -- "$profile")
+    [[ ${hash%% *} == "$(cat "$record/profile.sha256")" ]] || die "账户配置已改变：$profile"
+  else
+    [[ ! -e $profile && ! -L $profile ]] || die "账户配置已改变：$profile"
+  fi
+}
+
+restore_profile() {
+  [[ -f $record/restore-profile ]] || return 0
+  : > "$record/restoring-profile"
+  runuser -u dmdba -- rm -f -- "$account_home/.bash_profile"
+  if [[ -f $record/profile.tar ]]; then
+    runuser -u dmdba -- tar -C "$account_home" -xpf - < "$record/profile.tar"
+  fi
+  rm -- "$record/restore-profile"
 }
 
 main() {
   parse_args "$@"
-  resolve_instance
-  if [[ $mode == --yes ]]; then
-    lock_for_uninstall
-  fi
-
-  check_instance_config
+  (( EUID == 0 )) || die '读取安装记录需要 root'
+  exec 9</run/lock
+  flock -n 9 || die '另一个安装或卸载进程正在运行'
+  read_record
+  check_account
   check_shared_services
   preview_services
+  process_objects check
+  check_profile
   if [[ $mode == --check ]]; then
-    echo '预检完成。确认数据已备份后，用 --yes 停服并卸载软件。'
-    return 0
+    if [[ -f $record/remove-user ]]; then echo '将删除本次创建的用户 dmdba'; fi
+    if [[ -f $record/remove-group ]]; then echo '将删除本次创建的组 dinstall'; fi
+    if [[ -f $record/restore-profile ]]; then echo '将恢复已有主目录的 .bash_profile'; fi
+    echo '预检完成。--yes 将永久删除本次安装的软件和数据库。'
+    return
   fi
-
+  : > "$record/removing"
   remove_services
-  uninstall_software
+  process_objects check > /dev/null
+  restore_profile
+  process_objects remove
+  if [[ -f $record/remove-user ]] && getent passwd dmdba >/dev/null; then userdel dmdba; fi
+  if [[ -f $record/remove-group ]] && getent group dinstall >/dev/null; then groupdel dinstall; fi
+  rm -rf -- "$record"
+  echo '本次安装资源已清理。'
 }
 
 {

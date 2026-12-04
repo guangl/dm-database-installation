@@ -20,7 +20,7 @@ class InstallerTest < Minitest::Test
   # The simulated server only sees the base commands used by the shell installer.
   SERVER_PATH = File.join(BUILD_DIR, 'bin')
   Dir.mkdir(SERVER_PATH)
-  %w[bash zsh awk cat chmod cp cut date dirname env grep head mkdir sha256sum rmdir sed sleep touch tr wc].each do |tool|
+  %w[bash zsh awk cat chmod cp cut date dirname env grep head mkdir sha256sum rmdir sed sleep touch tr wc tar].each do |tool|
     src = ENV.fetch('PATH').split(':').map { |dir| File.join(dir, tool) }.find { |p| File.executable?(p) }
     File.symlink(src, File.join(SERVER_PATH, tool))
   end
@@ -28,7 +28,7 @@ class InstallerTest < Minitest::Test
 
     '/var/log/dm8-install-' => 'dm8-install-log-', '/etc/os-release' => 'os-release',
     '/run/systemd/system' => '.', '/proc/meminfo' => 'meminfo',
-    '/root/dm8-initial-passwords' => 'passwords', '/run/lock/install-dm8.lock' => 'lock',
+    '/root/dm8-initial-passwords' => 'passwords', '/run/lock' => '.', '/var/lib/dm8-standalone-install' => 'record', '/tmp/hsperfdata_dmdba' => 'javatmp',
     '/etc/dm_svc.conf' => 'svc.conf', '/run/dm8-install.' => 'dm8-install.',
     '/var/mail/dmdba' => 'mailbox', '/var/spool/mail/dmdba' => 'spool',
     '/etc/kylin-release' => 'kylin-release'
@@ -126,7 +126,7 @@ class InstallerTest < Minitest::Test
     if @success || @scenario == 'stuck'
       assert_equal 0600, File.stat('passwords').mode & 0777
       params = REXML::Document.new(File.read('observed.xml')).root.elements['DB_PARAMS']
-      assert_equal File.join(@home, 'data'), params.elements['PATH'].text
+      assert_equal(@external_data || File.join(@home, 'data'), params.elements['PATH'].text)
       assert_equal(@scenario == 'charset_gb18030' ? '0' : '1', params.elements['CHARSET'].text)
       %w[PAGE_SIZE EXTENT_SIZE].each { |key| assert_equal '32', params.elements[key].text }
       refute_equal params.elements['SYSDBA_PWD'].text, params.elements['SYSAUDITOR_PWD'].text
@@ -150,6 +150,7 @@ class InstallerTest < Minitest::Test
     @root = File.realpath('.')
     @home = File.join(@root, 'dmdba/dmdbms')
     env = environment
+    env['DM_DATA_DIR'] = @external_data if @external_data
     media = prepare_media(env)
     entry = HOST + "\n" + SCRIPT.gsub(Regexp.union(PATHS.keys)) { |path| File.join(@root, PATHS.fetch(path)) }
     entry = entry.gsub('(( EUID == 0 ))', 'true')
@@ -168,6 +169,63 @@ class InstallerTest < Minitest::Test
       Open3.capture3(env, *command, stdin_data: piped ? entry : '', unsetenv_others: true)
     end
     verify_result(status, stdout, stderr)
+    env
+  end
+
+  def uninstall(env, option)
+    script = File.read(File.expand_path('../uninstall-dameng-dm8-standalone-linux.sh', __dir__))
+    script = script.gsub(Regexp.union(PATHS.keys)) { |path| File.join(@root, PATHS.fetch(path)) }
+                   .sub('(( EUID == 0 ))', 'true')
+                   .sub("== 0:700", "== #{Process.uid}:700")
+                   .sub('/proc/self/mountinfo', '"$ROOT/mountinfo"')
+                   .sub('/usr/lib/systemd/system/$name', '$ROOT/$name')
+    systemd = <<~'SH'
+      systemctl() {
+        [[ $1 == show ]] || return 0
+        case $3 in
+          LoadState) if [[ -e $ROOT/$4 ]]; then echo LoadState=loaded; else echo LoadState=not-found; return 4; fi;;
+          FragmentPath) echo "FragmentPath=$ROOT/$4";;
+          ExecStart) echo "ExecStart={ path=$DM_PATH/bin/${4%.service} ; ... }";;
+        esac
+      }
+    SH
+    File.write('test-uninstall', HOST + "\n" + systemd + script)
+    Open3.capture2e(env, 'bash', 'test-uninstall', option, unsetenv_others: true)
+  end
+
+  %w[new existing].product(%w[bash zsh]).each do |account, shell|
+    define_method("test_roundtrip_#{account}_#{shell}") do
+      Dir.mktmpdir do |dir|
+        Dir.chdir(dir) do
+          @scenario = 'success'
+          if account == 'existing'
+            FileUtils.mkdir_p('dmdba')
+            File.write('dmdba/.bash_profile', "original\n")
+            FileUtils.touch(%w[user group dmdba/keep])
+            @external_data = File.join(File.realpath('.'), 'new parent/data')
+          end
+          FileUtils.touch('mountinfo')
+          env = exercise(shell)
+          out, status = uninstall(env, '--check')
+          assert status.success?, out
+          assert File.exist?('passwords')
+          out, status = uninstall(env, '--yes')
+          assert status.success?, out
+          %w[passwords svc.conf record DmServiceDMSERVER.service DmAPService.service javatmp new\ parent].each do |path|
+            refute File.exist?(path), path
+          end
+          assert_empty Dir.glob('dm8-install-log-*')
+          assert File.exist?('DMInstall.bin')
+          if account == 'existing'
+            assert_equal "original\n", File.read('dmdba/.bash_profile')
+            %w[group user dmdba/keep].each { |path| assert File.exist?(path) }
+            refute File.exist?(@home)
+          else
+            %w[group user dmdba].each { |path| refute File.exist?(path) }
+          end
+        end
+      end
+    end
   end
 
   %w[bash zsh].product(SUCCESS + CHECKS + FAILURES).each do |shell, scenario|
