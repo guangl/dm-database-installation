@@ -15,7 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: 获取官方目录和安装包链接
-        run: python3 scripts/sync_catalog.py "$RUNNER_TEMP/catalog.json"
+        run: ruby scripts/sync_catalog.rb "$RUNNER_TEMP/catalog.json"
       - name: 发布有变化的目录
         shell: bash
         run: |

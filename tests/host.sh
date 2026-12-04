@@ -1,0 +1,86 @@
+curl() {
+  local last
+  for last in "$@"; do :; done
+  case $last in
+    https://raw.githubusercontent.com/guangl/dm-database-installation/media-catalog/catalog.json)
+      [[ $SCENARIO != online_api_check ]] || return 28
+      cat "$ROOT/catalog";;
+    https://api.github.com/repos/guangl/dm-database-installation/contents/catalog.json*) cat "$ROOT/catalog";;
+    https://download.dameng.com/*)
+      case " $* " in
+        *" --head "*) printf 'content-length: %s\r\n' "$(wc -c < "$ROOT/archive" | tr -d ' ')";;
+        *) while [[ $1 != -o ]]; do shift; done
+           cp "$ROOT/archive" "$2";;
+      esac ;;
+    *) return 1;;
+  esac
+}
+mount() {
+  local dest
+  for dest in "$@"; do :; done
+  cp "$ROOT/DMInstall.bin" "$dest/DMInstall.bin"
+  touch "$ROOT/mounted"
+}
+mountpoint() { test -f "$ROOT/mounted"; }
+umount() { rm "$ROOT/mounted"; }
+uname() {
+  case "$1" in -s) echo Linux;; -r) echo simulated;; -m) echo "$TEST_CPU";; esac
+}
+nproc() { echo "$TEST_CORES"; }
+findmnt() { echo /dev/simulated; }
+ss() { :; }
+flock() { :; }
+chown() { :; }
+getconf() { echo 64; }
+getent() {
+  case "$1" in
+    passwd) [[ -f "$ROOT/user" ]] || return 2
+      printf 'dmdba:x:1200:1200::%s/dmdba:/bin/bash\n' "$ROOT" ;;
+    group) test -f "$ROOT/group" ;;
+  esac
+}
+id() {
+  [[ -f "$ROOT/user" ]] || return 1
+  case "$1" in -gn) echo dinstall;; -u) echo 1200;; esac
+}
+useradd() {
+  if [[ $1 == -D ]]; then echo "HOME=$ROOT"; else touch "$ROOT/user"; mkdir "$ROOT/dmdba"; fi
+}
+groupadd() { touch "$ROOT/group"; }
+groupdel() { rm "$ROOT/group"; }
+userdel() { rm "$ROOT/user"; if [[ $1 == -r ]]; then rm -r "$ROOT/dmdba"; fi; }
+df() {
+  if [[ $SCENARIO == split* ]]; then
+    case "$4" in
+      */tmpfs) echo 2097152;;
+      */datafs) echo "$TEST_DATA_FREE";;
+      *) echo 5242880;;
+    esac
+    return
+  fi
+  printf 'Avail\n%s\n' "$TEST_FREE"; }
+systemctl() {
+  if [[ $1 == show ]]; then
+    if [[ -f "$ROOT/$4" ]]; then echo LoadState=loaded; else echo LoadState=not-found; return 4; fi
+  elif [[ $1 == stop && $SCENARIO == stuck ]]; then return 1
+  fi
+}
+runuser() { shift 3; "$@"; }
+od() { "$GNU_OD" "$@"; }
+stat() {
+  if [[ $SCENARIO == split* && $2 == %d ]]; then
+    case "$4" in */tmpfs) echo 2;; */datafs) echo 3;; *) echo 1;; esac
+  else "$GNU_STAT" "$@"; fi
+}
+rm() { "$GNU_RM" "$@"; }
+realpath() { "$GNU_REALPATH" "$@"; }
+mktemp() { "$GNU_MKTEMP" "$@"; }
+bash() {
+  if [[ $1 == -c ]]; then return 0; fi
+  case "${1##*/}" in
+    root_installer.sh) touch "$ROOT/DmAPService.service" "$ROOT/svc.conf";;
+    dm_service_installer.sh) touch "$ROOT/DmService${5}.service";;
+    dm_service_uninstaller.sh) rm "$ROOT/$3.service";;
+    *) return 1;;
+  esac
+}

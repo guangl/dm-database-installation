@@ -124,33 +124,18 @@ resolve_download() {
     snapshot=$(fetch --max-time 15 -H 'Accept: application/vnd.github.raw+json' \
       'https://api.github.com/repos/guangl/dm-database-installation/contents/catalog.json?ref=media-catalog') || return 1
   fi
-  printf '%s' "$snapshot" | python3 -c '
-import json, re, sys
-cpu, os_name, fallback = [x.casefold().strip() for x in sys.argv[1:]]
-rows = json.load(sys.stdin)
-def target_label(row):
-    if "os_release" not in row:  # Snapshots published before normalized targets.
-        return row["os"].casefold().replace("统信 ", "").replace("麒麟", "kylin").replace(" ", "")
-    target = row["os_release"]
-    if target is None:
-        return None
-    return target["id"] + target["version_id"] + target["service_pack"]
-
-
-for label in (os_name, fallback):
-    if not label:
-        break
-    matches = [r["url"] for r in rows if r["version"] == "DM8"
-               and r["cpu"].casefold() == cpu and target_label(r) == label]
-    if matches:
-        break
-if len(matches) != 1:
-    sys.exit("官方目录中没有唯一匹配项：%s / %s" % (cpu, os_name))
-url = matches[0]
-if not re.fullmatch(r"https://download[.]dameng[.]com/eco/adapter/DM8/[A-Za-z0-9._/-]+", url) or ".." in url:
-    sys.exit("目录中含不可识别的下载地址")
-print(url)
-' "$product" "$os_label" "$fallback_label"
+  printf '%s' "$snapshot" | jq -er --arg cpu "$product" --arg primary "$os_label" --arg fallback "$fallback_label" '
+    def target:
+      if has("os_release") then
+        .os_release | if . then .id + .version_id + .service_pack else null end
+      else .os | ascii_downcase | gsub("统信 | "; "") | gsub("麒麟"; "kylin") end;
+    map(select(.version == "DM8" and (.cpu | ascii_downcase) == ($cpu | ascii_downcase))) as $rows
+    | first(($primary, $fallback) | select(length > 0) | ascii_downcase as $label
+            | [$rows[] | select(target == $label) | .url] | select(length > 0)) // []
+    | if length != 1 then error("官方目录中没有唯一匹配项：\($cpu) / \($primary)") else .[0] end
+    | if test("\\Ahttps://download[.]dameng[.]com/eco/adapter/DM8/[A-Za-z0-9._/-]+\\z")
+         and (contains("..") | not) then . else error("目录中含不可识别的下载地址") end
+  '
 }
 
 media=''
@@ -159,6 +144,7 @@ download_bytes=0
 media_type=bin
 image=''
 if (( $# == 0 )); then
+  command -v jq >/dev/null || die "在线选包需要 jq"
   url=$(resolve_download) || die "无法为当前主机解析达梦官方开发版下载地址"
   image=${url##*/}
   case $image in
@@ -314,6 +300,9 @@ check_space() {
   fi
 }
 check_space "$(((download_bytes + 1048575) / 1048576))"
+if [[ $media_type == zip ]]; then
+  perl -MArchive::Zip -MDigest::SHA -MCompress::Zlib -e 1 || die "在线 ZIP 安装需要 Perl 和 Archive::Zip 模块"
+fi
 if (( check_only )); then exit 0; fi
 (( EUID == 0 )) || die "请以 root 执行安装"
 report "已完成平台与资源预检：$os_id $version / $cpu"
@@ -455,33 +444,60 @@ fi
 if [[ $media_type == zip ]]; then
   # 只读取唯一的安装载荷，固定输出路径，不展开归档中的路径。
   zip_payload() {
-    python3 - "$media_dir" "$1" <<'PYZIP'
-import hashlib, os, re, sys, zipfile
-directory, action = sys.argv[1:]
-with zipfile.ZipFile(os.path.join(directory, "package")) as archive:
-    files = archive.infolist()
-    candidates = [f for f in files if f.filename.lower().endswith(".iso")
-                  or f.filename.split("/")[-1] == "DMInstall.bin"]
-    if len(candidates) != 1: sys.exit("官方 ZIP 中找不到唯一的 ISO 或 DMInstall.bin")
-    member = candidates[0]
-    kind = "iso" if member.filename.lower().endswith(".iso") else "bin"
-    if action == "inspect":
-        print(kind, member.file_size)
-    else:
-        digest = hashlib.sha256()
-        with archive.open(member) as src, open(os.path.join(directory, "payload"), "xb") as dst:
-            while True:
-                block = src.read(1024 * 1024)
-                if not block: break
-                digest.update(block)
-                dst.write(block)
-        sums = [f for f in files if f.filename.lower() == member.filename.lower() + "_sha256.txt"]
-        if sums:
-            if len(sums) != 1 or sums[0].file_size > 8192: sys.exit("异常的 SHA256 校验文件")
-            hashes = re.findall(rb"(?i)\b[0-9a-f]{64}\b", archive.read(sums[0]))
-            if digest.hexdigest().encode() not in [h.lower() for h in hashes]:
-                sys.exit("官方 ZIP 内的介质 SHA256 校验失败")
-PYZIP
+    perl -MArchive::Zip=:ERROR_CODES,:CONSTANTS -MDigest::SHA -MCompress::Zlib=crc32 \
+      - "$media_dir" "$1" <<'PERL'
+use strict;
+use warnings;
+my ($dir, $action) = @ARGV;
+my $zip = Archive::Zip->new;
+$zip->read("$dir/package") == AZ_OK or die "无法读取官方 ZIP\n";
+my @payloads = grep { $_->fileName =~ /[.]iso\z/i || $_->fileName =~ m{(?:^|/)DMInstall[.]bin\z} } $zip->members;
+@payloads == 1 or die "官方 ZIP 中找不到唯一的 ISO 或 DMInstall.bin\n";
+my ($member) = @payloads;
+if ($action eq 'inspect') {
+    print(($member->fileName =~ /[.]iso\z/i ? 'iso' : 'bin'), ' ', $member->uncompressedSize, "\n");
+    exit;
+}
+
+# 按块处理成员，并核对实际长度和 CRC。输出位置始终由安装脚本指定。
+sub read_member {
+    my ($entry, $consume) = @_;
+    my ($size, $crc) = (0, 0);
+    my ($expected_size, $expected_crc) = ($entry->uncompressedSize, $entry->crc32);
+    $entry->desiredCompressionMethod(COMPRESSION_STORED);
+    $entry->rewindData == AZ_OK or die "无法打开 ZIP 成员\n";
+    while (1) {
+        my ($chunk, $status) = $entry->readChunk;
+        $status == AZ_OK || $status == AZ_STREAM_END or die "ZIP 解压失败\n";
+        $size += length $$chunk;
+        $size <= $expected_size or die "ZIP 成员超过声明长度\n";
+        $crc = crc32($$chunk, $crc);
+        $consume->($chunk);
+        last if $status == AZ_STREAM_END;
+    }
+    $size == $expected_size && $crc == $expected_crc or die "ZIP 成员校验失败\n";
+}
+
+my $sum_name = lc($member->fileName . '_sha256.txt');
+my @sums = grep { lc($_->fileName) eq $sum_name } $zip->members;
+my $checksums = '';
+if (@sums) {
+    @sums == 1 && $sums[0]->uncompressedSize <= 8192 or die "异常的 SHA256 校验文件\n";
+    read_member($sums[0], sub { $checksums .= ${$_[0]} });
+}
+my $digest = Digest::SHA->new(256);
+open my $out, '>:raw', "$dir/payload" or die $!;
+read_member($member, sub {
+    my ($chunk) = @_;
+    print {$out} $$chunk or die $!;
+    $digest->add($$chunk) if @sums;
+});
+close $out or die $!;
+if (@sums) {
+    my $hash = $digest->hexdigest;
+    $checksums =~ /\b\Q$hash\E\b/i or die "官方 ZIP 内的介质 SHA256 校验失败\n";
+}
+PERL
   }
   stage='解包与校验'
   payload=$(zip_payload inspect)
