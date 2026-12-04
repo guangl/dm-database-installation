@@ -35,7 +35,7 @@ class InstallerTest < Minitest::Test
   }.freeze
   SUCCESS = %w[force_resources success auto_adj_enabled charset_gb18030 iso online online_bin online_direct_iso online_direct_bin
                online_debian online_arch online_arch_rh7 online_debian_centos online_no_hash].freeze
-  CHECKS = %w[check split_ok split_low online_check online_api_check].freeze
+  CHECKS = %w[check check_busy check_record check_service split_ok split_low online_check online_api_check].freeze
   FAILURES = %w[force_wrong_os invalid_charset wrong_os wrong_cpu low_cpu low_memory low_disk media_failure
                 sql_failure stuck iso_failure online_bad_hash online_bad_helper online_two_payloads online_unmatched truncated_pipe].freeze
 
@@ -102,7 +102,10 @@ class InstallerTest < Minitest::Test
   end
 
   def verify_result(status, stdout, stderr)
-    assert_equal @success || (@checking && @scenario != 'split_low'), status.success?, stderr
+    assert_equal @success || (@checking && !%w[split_low check_busy check_record check_service].include?(@scenario)), status.success?, stderr
+    assert_includes stderr, 'TCP 5236 已被占用' if @scenario == 'check_busy'
+    assert_includes stderr, '已有安装记录' if @scenario == 'check_record'
+    assert_includes stderr, '服务已存在：DmAPService.service' if @scenario == 'check_service'
     assert_includes stderr, 'CHARSET 仅支持 0（GB18030）或 1（UTF-8）' if @scenario == 'invalid_charset'
     assert_equal 2, stderr.scan('已按 --force 继续').size if @scenario == 'force_resources'
     assert_equal @success ? 1 : 0, stderr.scan('【安装完成】本实例仅供开发和联调，禁止用于生产环境。').size
@@ -151,6 +154,7 @@ class InstallerTest < Minitest::Test
     @online = @scenario.start_with?('online')
     @root = File.realpath('.')
     @home = File.join(@root, 'dmdba/dmdbms')
+    Dir.mkdir('record') if @scenario == 'check_record'
     env = environment
     env['DM_DATA_DIR'] = @external_data if @external_data
     media = prepare_media(env)

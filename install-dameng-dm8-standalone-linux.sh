@@ -417,23 +417,39 @@ unit_state() {
   printf '%s' "${value#LoadState=}"
 }
 
+incomplete_check() {
+  if (( check_only && EUID != 0 )); then
+    report "未检查：$1，请以 root 身份运行 --check 复核。"
+  else
+    die "无法检查：$1"
+  fi
+}
+
 check_install_target() {
-  local check_unit listeners
+  local check_unit listeners state
 
   unit="DmService${INSTANCE_NAME}.service"
-  exec 9</run/lock
-  flock -n 9 || die "另一个安装进程正在运行"
   record=/var/lib/dm8-standalone-install
+  if [[ ! -x ${record%/*} ]]; then
+    incomplete_check "安装记录 $record"
+  fi
   [[ ! -e $record && ! -L $record ]] || die "已有安装记录：$record"
   credentials=/root/dm8-initial-passwords
 
   for check_unit in "$unit" DmAPService.service; do
-    [[ $(unit_state "$check_unit") == not-found ]] || die "服务已存在或无法检查：$check_unit"
+    if state=$(unit_state "$check_unit"); then
+      [[ $state == not-found ]] || die "服务已存在：$check_unit"
+    else
+      incomplete_check "服务 $check_unit"
+    fi
   done
   svc_config=/etc/dm_svc.conf
   [[ ! -e $svc_config && ! -L $svc_config ]] || die "检测到已有达梦系统配置：$svc_config"
-  listeners=$(ss -H -ltn "sport = :$PORT_NUM")
-  [[ -z $listeners ]] || die "TCP $PORT_NUM 已被占用"
+  if listeners=$(ss -H -ltn "sport = :$PORT_NUM"); then
+    [[ -z $listeners ]] || die "TCP $PORT_NUM 已被占用"
+  else
+    incomplete_check "TCP $PORT_NUM 监听状态"
+  fi
 }
 
 generate_password() {
@@ -904,11 +920,14 @@ main() {
   # 两种模式共用预检；实际安装才会在预检通过后获取锁、创建账户和目录。
   preflight "$@"
   if (( check_only )); then
+    check_install_target
     return 0
   fi
   (( EUID == 0 )) || die "请以 root 执行安装"
   report "已完成平台与资源预检：$os_id $version / $cpu"
 
+  exec 9</run/lock
+  flock -n 9 || die "另一个安装进程正在运行"
   check_install_target
   begin_install
   prepare_media
