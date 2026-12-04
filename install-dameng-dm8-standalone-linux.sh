@@ -594,6 +594,12 @@ rollback_install() {
       runuser -u dmdba -- tar -C "$planned_home" -xpf - < "$record/profile.tar" || failed=1
     fi
   fi
+  if (( failed == 0 && added_auth_member )); then
+    gpasswd -d dmdba dmdba || failed=1
+  fi
+  if (( failed == 0 && made_auth_group )); then
+    groupdel dmdba || failed=1
+  fi
   if (( failed == 0 && made_user )); then
     if [[ -n $new_user_home ]]; then
       userdel -r dmdba || failed=1
@@ -649,6 +655,8 @@ begin_install() {
   dba=$(generate_password)
   auditor=$(generate_password)
   made_record=0
+  made_auth_group=0
+  added_auth_member=0
   made_group=0
   made_user=0
   new_user_home=''
@@ -756,6 +764,15 @@ prepare_account() {
     made_user=1
   fi
   [[ $(id -gn dmdba) == dinstall && $(id -u dmdba) != 0 ]] || die "请核对 dmdba 账户和主组 dinstall"
+  if [[ " $(id -Gn dmdba) " != *" dmdba "* ]]; then
+    [[ ! -e $registry/auth-group ]] || die "共享认证组成员已发生变化，请核对 dmdba 账户"
+    if ! getent group dmdba >/dev/null; then
+      groupadd dmdba
+      made_auth_group=1
+    fi
+    usermod -a -G dmdba dmdba
+    added_auth_member=1
+  fi
   dmdba_home=$(getent passwd dmdba | cut -d: -f6)
   [[ $dmdba_home == /* && -d $dmdba_home ]] || die "无法确定 dmdba 的主目录"
   [[ $dmdba_home == "$planned_home" ]] || die "账户主目录在预检后发生变化"
@@ -869,6 +886,12 @@ complete_record() {
     fi
   fi
   (cd -- "$record" && sha256sum layout objects account gid > complete)
+  if (( added_auth_member )); then
+    # 共享账户归主安装记录管理，最后卸载主实例时才撤销成员关系。
+    getent group dmdba | cut -d: -f3 > "$record/auth-group.pending"
+    printf '%s\n' "$made_auth_group" >> "$record/auth-group.pending"
+    mv -- "$record/auth-group.pending" "$registry/auth-group"
+  fi
 }
 
 write_credentials() {
@@ -927,6 +950,29 @@ CTL
   fi
 }
 
+configure_login_environment() {
+  stage='配置 dmdba 登录环境'
+  env_file=$home/dm8-env.sh
+  # 用 Bash 转义写入登录脚本的路径。写操作由文件所属账户执行。
+  env_command=$(bash -c 'printf "source %q" "$1"' bash "$env_file")
+  {
+    bash -c 'printf "export DM_HOME=%q\n" "$1"' bash "$home"
+    cat <<'ENV'
+case ${PATH:-}: in
+  "$DM_HOME/bin:"*) ;;
+  *) export PATH="$DM_HOME/bin${PATH:+:$PATH}" ;;
+esac
+case ${LD_LIBRARY_PATH:-}: in
+  "$DM_HOME/bin:"*) ;;
+  *) export LD_LIBRARY_PATH="$DM_HOME/bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ;;
+esac
+ENV
+  } | runuser -u dmdba -- bash -c 'set -C; cat > "$1"' bash "$env_file"
+  if (( ! secondary )); then
+    printf '\n%s\n' "$env_command" | runuser -u dmdba -- bash -c 'cat >> "$1"' bash "$planned_home/.bash_profile"
+  fi
+}
+
 start_services() {
   stage='注册和启动服务'
   report "正在注册并启动 $unit"
@@ -956,6 +1002,32 @@ wait_for_service() {
   die "60 秒内未确认服务就绪，请检查 journalctl -u $unit 和 $home/log"
 }
 
+enable_local_osauth() {
+  stage='配置本机操作系统认证'
+  report "正在为 $INSTANCE_NAME 启用本机 SYSDBA 认证并验证登录"
+  runuser -u dmdba -- env LD_LIBRARY_PATH="$home/bin" "$home/bin/disql" /nolog >/dev/null <<SQL || die "写入本机认证参数失败"
+WHENEVER SQLERROR EXIT 1
+CONNECT SYSDBA/"$dba"@127.0.0.1:$PORT_NUM
+SP_SET_PARA_VALUE(2, 'ENABLE_LOCAL_OSAUTH', 1);
+EXIT
+SQL
+  systemctl restart "$unit"
+  wait_for_service
+}
+
+verify_local_osauth() {
+  local result
+  stage='验证本机 SYSDBA 登录'
+  result=$(runuser -u dmdba -- env LD_LIBRARY_PATH="$home/bin" "$home/bin/disql" /nolog <<SQL
+WHENEVER SQLERROR EXIT 1
+CONNECT /@localhost:$PORT_NUM AS SYSDBA
+SELECT 'DM8_OS_' || 'AUTH_OK' FROM DUAL WHERE USER = 'SYSDBA';
+EXIT
+SQL
+  ) || die "dmdba 使用操作系统身份连接实例失败"
+  [[ $result == *DM8_OS_AUTH_OK* ]] || die "未能确认操作系统认证会话的数据库用户为 SYSDBA"
+}
+
 expire_passwords() {
   local account password
 
@@ -972,12 +1044,29 @@ SQL
   done
 }
 
+report_install_target() {
+  report '' '【安装目标】' \
+    "  主机平台：$os_id${version:+ $version} / $cpu" \
+    "  安装介质：$image" \
+    "  数据库名：$DB_NAME" \
+    "  实例名称：$INSTANCE_NAME" \
+    "  监听端口：$PORT_NUM" \
+    "  软件目录：$home" \
+    "  数据目录：$data"
+}
+
 report_instance() {
   # 凭据只追加到本次安装的私有日志。
   printf '\n[本次安装生成的初始密码（明文）]\nSYSDBA=%s\nSYSAUDITOR=%s\n' "$dba" "$auditor" >> "$install_log"
-  echo "安装日志：$install_log"
-  echo "初始密码保存在 ${credentials}，首次登录请改密。"
-  report "服务已启动，127.0.0.1:$PORT_NUM 可连接。配置文件：$ini"
+  report '' '【连接与维护】' \
+    "  操作系统登录：sudo -H -u dmdba /bin/bash -l" \
+    "  加载本实例环境：$env_command" \
+    "  本机认证登录：disql /@localhost:$PORT_NUM as sysdba" \
+    "  本机连接：127.0.0.1:$PORT_NUM" \
+    "  服务状态：systemctl status $unit" \
+    "  配置文件：$ini" \
+    "  初始密码文件：$credentials（首次登录请改密）" \
+    "  安装日志：$install_log（含初始密码）"
 }
 
 main() {
@@ -990,6 +1079,8 @@ main() {
   preflight "$@"
   if (( check_only )); then
     check_install_target
+    report_install_target
+    report '预检结束，本次未执行安装。'
     return 0
   fi
   (( EUID == 0 )) || die "请以 root 执行安装"
@@ -998,6 +1089,7 @@ main() {
   exec 9</run/lock
   flock -n 9 || die "另一个安装进程正在运行"
   check_install_target
+  report_install_target
   begin_install
   prepare_media
 
@@ -1009,9 +1101,12 @@ main() {
   write_install_config
 
   install_database
+  configure_login_environment
   start_services
   wait_for_service
+  enable_local_osauth
   expire_passwords
+  verify_local_osauth
   report_instance
   complete_record
 }

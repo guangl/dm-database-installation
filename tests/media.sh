@@ -17,10 +17,20 @@ mkdir -p "$data/$db"
 printf 'INSTANCE_NAME = %s\nPORT_NUM = %s\n' "$instance" "$port" > "$data/$db/dm.ini"
 INIT
 chmod +x "$DM_PATH/bin/dminit"
-echo dm-environment >> "$ROOT/dmdba/.bash_profile"
+echo "# vendor login environment" >> "$ROOT/dmdba/.bash_profile"
 cat > "$DM_PATH/bin/disql" <<'SQL'
 #!/bin/sh
-cat >/dev/null
-[ "$SCENARIO" = success ]
+sql=$(cat)
+case "$sql" in
+  *SP_SET_PARA_VALUE*)
+    echo "$sql" | grep -q "SP_SET_PARA_VALUE(2, 'ENABLE_LOCAL_OSAUTH', 1)" || exit 1
+    touch "$ROOT/osauth-configured" ;;
+  *"CONNECT /@"*)
+    [ -f "$ROOT/osauth-restarted" ] && [ -f "$ROOT/auth-member" ] || exit 1
+    echo "$sql" | grep -q "CONNECT /@localhost:${PORT_NUM:-5236} AS SYSDBA" || exit 1
+    [ "$SCENARIO" != osauth_denied ] || exit 0
+    echo DM8_OS_AUTH_OK ;;
+esac
+[ "$SCENARIO" = success ] || [ "$SCENARIO" = osauth_denied ]
 SQL
 chmod +x "$DM_PATH/bin/disql"
