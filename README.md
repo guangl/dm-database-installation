@@ -1,0 +1,62 @@
+# 达梦 DM8 单机开发环境安装
+
+**仅适用于开发环境，禁止用于生产环境。** 脚本为使用 systemd 的 Linux 主机安装一个 DM8 实例。准备与主机匹配的官方开发版安装介质，挂载到 /mnt/dm，确保 dmdba 能访问其中的 DMInstall.bin。
+
+```bash
+# 只检查系统、CPU 和介质，无需 root
+./install-dameng-dm8-standalone-linux.sh --check /mnt/dm/DMInstall.bin
+
+# 安装（可将 bash 换成 zsh）
+sudo bash install-dameng-dm8-standalone-linux.sh /mnt/dm/DMInstall.bin
+```
+
+脚本优先从 Linux loop 设备读取原始镜像文件名。对于单独复制的 DMInstall.bin，请把原始发行包名称传入 DM_MEDIA_NAME。例如，在 CentOS 7 x86_64 开发机上使用对应 rh7 介质时：
+
+```bash
+sudo env DM_MEDIA_NAME=dm8_20240116_x86_rh7_64.iso \
+  DB_NAME=APPDB INSTANCE_NAME=APP01 PORT_NUM=5528 \
+  zsh install-dameng-dm8-standalone-linux.sh /opt/media/DMInstall.bin
+```
+
+### 兼容性检查
+
+按官方命名中的 CPU、系统版本、补丁标识和位数核对。当前脚本识别 RHEL/CentOS 的 rh 主版本、银河麒麟的 kylin 主版本，以及以 debian、ubuntu、uos、openeuler 加发行版版本号命名的介质。架构识别范围为 x86_64、aarch64 和 loongarch64。专用介质还须匹配可识别的 CPU 型号。无法识别的组合会在创建账户前退出。对于 ELF 入口还会核对实际二进制的架构；对于自解压脚本，平台判断依赖原始发行包名称。预检通过表示上述信息匹配，具体版本依赖仍由安装程序检查。[达梦官方介质命名说明](https://eco.dameng.com/document/dm/zh-cn/start/dm-version-acquisition.html)
+
+### 安装参数
+
+| 变量 | 默认值或含义 |
+| --- | --- |
+| DM_INSTALL_DIR | dmdba 实际主目录下的 dmdbms |
+| DM_DATA_DIR | 软件目录下的 data |
+| DB_NAME / INSTANCE_NAME | DAMENG / DMSERVER |
+| PORT_NUM | 5236 |
+| CHARSET / CASE_SENSITIVE | 1（UTF-8） / Y |
+| LOG_SIZE | 每个重做日志文件的大小，单位 MB，留空使用介质默认值 |
+| PAGE_SIZE / EXTENT_SIZE | 固定为 32 KB / 每簇 32 页 |
+
+首次安装自动创建 dinstall 组和 dmdba 用户。若账户已存在，脚本检查其主组并使用账户登记的主目录。默认实例配置为 dmdba 主目录下的 dmdbms/data/DAMENG/dm.ini。安装成功后服务随系统启动。
+
+### 初始密码和回退
+
+SYSDBA 和 SYSAUDITOR 分别使用独立随机密码。安装时设置初始密码过期，首次登录请按提示改密。查看初始凭据和默认服务状态：
+
+```bash
+sudo cat /root/dm8-initial-passwords
+systemctl status DmServiceDMSERVER.service
+```
+
+命令失败或收到 HUP、INT、TERM 时，脚本尝试先注销本次注册的服务，再清理本次创建的目录、账户、组和凭据。已有安装或服务会在预检或写入前被拒绝。若服务无法注销或目录标识改变，脚本保留相关资源并报告错误。断电及 SIGKILL 不能触发退出回退。
+
+### 开发机资源预检
+
+安装和 `--check` 均在写入前检查资源，并输出实测值和所需值。
+
+| 项目 | 脚本默认预算 |
+| --- | --- |
+| CPU | nproc 可用逻辑处理器至少 2 个，可通过 DM_MIN_CPU 调整 |
+| 内存 | /proc/meminfo 的 MemAvailable 至少 1024 MiB，可通过 DM_MIN_AVAILABLE_MEMORY_MIB 调整 |
+| 软件目录 | 5120 MiB |
+| 数据目录 | 2048 MiB 加两份重做日志，未指定 LOG_SIZE 时每份按 4096 MiB 估算 |
+| 安装临时目录 | 2048 MiB，默认 /tmp，可用 DM_INSTALL_TMPDIR 指定已存在的目录 |
+
+这些数值是本脚本为开发机选择的预算。同一文件系统上的三项需求相加，分盘部署分别计算；尚未创建的目录按最近的现有父目录检查。使用默认参数且全部位于同一文件系统时，需有 **17 GiB** 可用空间。[达梦硬件环境需求](https://eco.dameng.com/document/dm/zh-cn/pm/installation-introduction.html) · [达梦安装临时空间说明](https://eco.dameng.com/document/dm/zh-cn/faq/faq-dm-install.html)
