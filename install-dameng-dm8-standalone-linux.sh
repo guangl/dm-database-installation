@@ -19,7 +19,7 @@ LOG_SIZE=${LOG_SIZE:-}               # MB，留空采用安装介质默认值
 
 check_only=0
 if [[ ${1:-} == --check ]]; then check_only=1; shift; fi
-[[ $# -le 1 ]] || die "用法：$0 [--check] [DMInstall.bin 路径]"
+[[ $# -le 1 ]] || die "用法：$0 [--check] [DMInstall.bin 或 ISO 路径]"
 valid_name='^[A-Za-z][A-Za-z0-9_]{0,31}$'
 valid_port='^[1-9][0-9]{0,4}$'
 [[ $DB_NAME =~ $valid_name && $INSTANCE_NAME =~ $valid_name ]] || die "库名和实例名须以字母开头，只含字母、数字、下划线，最多 32 字符"
@@ -58,61 +58,153 @@ case $cpu in
   *) die "脚本尚无 $cpu 的 DM8 介质匹配规则" ;;
 esac
 [[ -d /run/systemd/system ]] || die "需要正在运行的 systemd"
-media=$(realpath -- "${1:-/mnt/dm/DMInstall.bin}") || die "找不到安装介质"
-[[ -f $media && -r $media && -x $media ]] || die "安装介质不可读取或执行：$media"
+# 这些只读接口与 eco.dameng.com 的开发版下载页面相同。
+catalog=https://eco.dameng.com/eco-download-server/cpu/os/table
+fetch() { curl --fail --silent --show-error --proto '=https' --connect-timeout 15 --retry 2 "$@"; }
+resolve_download() {
+  local product model_text os_label ids relative
+  case $cpu in
+    x86_64) product=X86 ;;
+    aarch64|loongarch64)
+      model_text=$(LC_ALL=C lscpu)
+      case $model_text in
+        *[Kk]unpeng*920*) product=鲲鹏920 ;;
+        *[Pp]hytium*2000*) product=飞腾2000 ;;
+        *5000*) [[ $cpu == loongarch64 ]] || return 1; product=龙芯5000 ;;
+        *) die "无法从 CPU 型号匹配官方开发版" ;;
+      esac ;;
+  esac
+  case $os_id in
+    rhel) os_label=rhel$major ;;
+    centos) os_label=CentOS$major ;;
+    ubuntu) os_label=Ubuntu$major ;;
+    uos) os_label="统信 Uos$major" ;;
+    kylin)
+      os_label=麒麟$major
+      local release_text
+      release_text="$os_info $(cat /etc/kylin-release 2>/dev/null || true)"
+      local service_pack
+      service_pack=$(printf '%s' "$release_text" | tr '[:lower:]' '[:upper:]' | grep -oE 'SP[0-9]+' | head -1) || service_pack=''
+      if [[ -n $service_pack ]]; then os_label="$os_label $service_pack"; fi ;;
+    *) os_label="$os_id$version" ;;
+  esac
+  ids=$(fetch "$catalog/page/data" | python3 -c '
+import json, sys
+cpu, os_name = [x.casefold().strip() for x in sys.argv[1:]]
+doc = json.load(sys.stdin)
+matches = [(g["dbVersion"], c["cpuId"], o["id"])
+           for g in doc["result"]["dm8Data"] if g["dbVersionName"] == "DM8"
+           for c in g["dataSelectInfos"] if c["cpuName"].strip().casefold() == cpu
+           for o in c.get("osInfos", []) if o["name"].strip().casefold() == os_name]
+if len(matches) != 1 or not all(str(x).isdigit() for x in matches[0]):
+    sys.exit("官方目录中没有唯一匹配项：%s / %s" % (cpu, os_name))
+print("/".join(map(str, matches[0])))
+' "$product" "$os_label") || return 1
+  relative=$(fetch "$catalog/download/$ids" | python3 -c '
+import json, sys
+doc = json.load(sys.stdin)
+if doc.get("success") is not True: sys.exit("官方接口未返回下载地址")
+print(doc["result"]["url"])') || return 1
+  local official_path='^/eco/adapter/DM8/[A-Za-z0-9._/-]+$'
+  [[ $relative =~ $official_path && $relative != *..* ]] || die "官方接口返回了不可识别的下载路径"
+  printf 'https://download.dameng.com%s' "$relative"
+}
 
-source_device=$(findmnt -n -o SOURCE -T "$media") || die "无法识别安装介质所在的挂载点"
+media=''
+url=''
+download_bytes=0
+media_type=bin
 image=''
-if [[ $source_device == /dev/loop* && -r /sys/class/block/${source_device##*/}/loop/backing_file ]]; then
-  IFS= read -r image < "/sys/class/block/${source_device##*/}/loop/backing_file"
+if (( $# == 0 )); then
+  url=$(resolve_download) || die "无法为当前主机解析达梦官方开发版下载地址"
+  image=${url##*/}
+  case $image in
+    *.[zZ][iI][pP]) media_type=zip ;;
+    *.[iI][sS][oO]) media_type=iso ;;
+    DMInstall.bin) media_type=bin ;;
+    *) die "未知的官方介质格式：$image" ;;
+  esac
+  download_bytes=$(fetch --head "$url" | awk 'tolower($1)=="content-length:" {gsub(/\r/,"",$2); n=$2} END {print n}')
+  [[ $download_bytes =~ ^[1-9][0-9]*$ ]] || die "无法核实官方介质大小：$url"
+  printf '官方介质：%s（%s 字节）\n' "$url" "$download_bytes"
+else
+  media=$(realpath -- "$1") || die "找不到安装介质：$1"
+  [[ -f $media && -r $media ]] || die "无法读取安装介质：$media"
+  case $media in
+    *.[iI][sS][oO]) media_type=iso; image=${media##*/} ;;
+    *)
+      source_device=$(findmnt -n -o SOURCE -T "$media") || die "无法识别安装介质所在的挂载点"
+      if [[ $source_device == /dev/loop* && -r /sys/class/block/${source_device##*/}/loop/backing_file ]]; then
+        IFS= read -r image < "/sys/class/block/${source_device##*/}/loop/backing_file"
+      fi ;;
+  esac
+  if [[ -z $image || $image != [dD][mM]8_* ]]; then image=${DM_MEDIA_NAME:-}; fi
+  [[ -n $image ]] || die "无法推断介质目标平台；请用 DM_MEDIA_NAME 指定原始 DM8 ISO 或 ZIP 文件名。"
 fi
-if [[ -z $image ]]; then image=${DM_MEDIA_NAME:-}; fi
-[[ -n $image ]] || die "无法推断介质目标平台；请用 DM_MEDIA_NAME 指定原始 DM8 ISO 或 ZIP 文件名。"
-image=$(printf '%s' "${image##*/}" | tr '[:upper:]' '[:lower:]')
-image_pattern='^dm8_[0-9]{8}_[a-z0-9]+_[a-z0-9.]+(_sp[0-9]+)?_64[.](iso|zip)$'
-[[ $image =~ $image_pattern ]] || die "无法识别 DM8 64 位介质名称：$image"
-target=${image#dm8_*_}
-chip=${target%%_*}
-target=${target#*_}
-os_tag=${target%%_*}
-[[ $os_tag == "$platform" ]] || die "介质系统 $os_tag 与当前系统 $platform 不匹配"
-case $target in
-  *_sp*_64.*)
-    sp=${target#*_}; sp=${sp%%_*}
-    release_text=$(printf '%s' "$os_info" | tr '[:upper:]' '[:lower:]')
-    if [[ -r /etc/kylin-release ]]; then
-      release_text="$release_text $(tr '[:upper:]' '[:lower:]' </etc/kylin-release)"
-    fi
-    sp_pattern="(^|[^a-z0-9])${sp}([^0-9]|$)"
-    [[ $release_text =~ $sp_pattern ]] || die "无法确认系统与介质补丁版本 $sp 匹配" ;;
-esac
-case "$cpu/$chip" in
-  x86_64/x86|x86_64/x64|aarch64/arm64|aarch64/aarch64|loongarch64/loongarch64) ;;
-  aarch64/hwarm*|aarch64/ftarm*|loongarch64/loongarch5000)
-    cpu_details=$(LC_ALL=C lscpu)
-    case $chip in
-      hwarm) model='[Kk]unpeng|[Hh]i[Ss]ilicon' ;;
-      hwarm920) model='[Kk]unpeng[^[:cntrl:]]*920' ;;
-      ftarm) model='[Pp]hytium|[Ff]eiteng' ;;
-      loongarch5000) model='(3[AaCc]|3[Dd])5000' ;;
-      *) die "无法核实专用介质的 CPU 型号：$chip" ;;
-    esac
-    [[ $cpu_details =~ $model ]] || die "CPU 型号与专用介质 $chip 不匹配或无法确认" ;;
-  *) die "介质 CPU $chip 与主机 CPU $cpu 不匹配" ;;
-esac
+if [[ -n $url && $media_type == bin ]]; then
+  printf '介质目标平台已按官方目录匹配。\n'
+else
+  image=$(printf '%s' "${image##*/}" | tr '[:upper:]' '[:lower:]')
+  image_pattern='^dm8_[0-9]{8}_[a-z0-9]+_[a-z0-9.]+(_sp[0-9]+)?_64[.](iso|zip)$'
+  [[ $image =~ $image_pattern ]] || die "无法识别 DM8 64 位介质名称：$image"
+  target=${image#dm8_*_}
+  chip=${target%%_*}
+  target=${target#*_}
+  os_tag=${target%%_*}
+  case "$os_id/$os_tag" in
+    centos/centos"$major"|ubuntu/ubuntu"$major") platform=$os_tag ;;
+  esac
+  [[ $os_tag == "$platform" ]] || die "介质系统 $os_tag 与当前系统 $platform 不匹配"
+  case $target in
+    *_sp*_64.*)
+      sp=${target#*_}; sp=${sp%%_*}
+      release_text=$(printf '%s' "$os_info" | tr '[:upper:]' '[:lower:]')
+      if [[ -r /etc/kylin-release ]]; then
+        release_text="$release_text $(tr '[:upper:]' '[:lower:]' </etc/kylin-release)"
+      fi
+      sp_pattern="(^|[^a-z0-9])${sp}([^0-9]|$)"
+      [[ $release_text =~ $sp_pattern ]] || die "无法确认系统与介质补丁版本 $sp 匹配" ;;
+  esac
+  case "$cpu/$chip" in
+    x86_64/x86|x86_64/x64|aarch64/arm64|aarch64/aarch64|loongarch64/loongarch64) ;;
+    aarch64/hwarm*|aarch64/ftarm*|loongarch64/loongarch5000)
+      cpu_details=$(LC_ALL=C lscpu)
+      case $chip in
+        hwarm) model='[Kk]unpeng|[Hh]i[Ss]ilicon' ;;
+        hwarm920) model='[Kk]unpeng[^[:cntrl:]]*920' ;;
+        ftarm2000) model='[Pp]hytium[^[:cntrl:]]*2000' ;;
+        ftarm) model='[Pp]hytium|[Ff]eiteng' ;;
+        loongarch5000) model='(3[AaCc]|3[Dd])5000' ;;
+        *) die "无法核实专用介质的 CPU 型号：$chip" ;;
+      esac
+      [[ $cpu_details =~ $model ]] || die "CPU 型号与专用介质 $chip 不匹配或无法确认" ;;
+    *) die "介质 CPU $chip 与主机 CPU $cpu 不匹配" ;;
+  esac
+fi
 # ELF 启动程序直接核对位宽、端序和 e_machine。自解压 Shell 介质依赖原始镜像标识。
 elf_bytes() { od -An -tx1 -j "$2" -N "$3" -- "$1" | tr -d '[:space:]'; }
-magic=$(elf_bytes "$media" 0 4)
-case $magic in
-  7f454c46)
-    for spec in '4 2' '18 2'; do
-      offset=${spec% *}; width=${spec#* }
-      [[ $(elf_bytes "$media" "$offset" "$width") == "$(elf_bytes "/proc/$$/exe" "$offset" "$width")" ]] ||
-        die "DMInstall.bin 的 ELF 架构与本机 64 位用户空间不符"
-    done ;;
-  2321*) ;;
-  *) die "安装介质不是可识别的 Linux ELF 或自解压脚本" ;;
-esac
+check_binary() {
+  [[ -x $media ]] || die "安装程序不可执行：$media"
+  local magic offset width spec
+  magic=$(elf_bytes "$media" 0 4)
+  case $magic in
+    7f454c46)
+      for spec in '4 2' '18 2'; do
+        offset=${spec% *}; width=${spec#* }
+        [[ $(elf_bytes "$media" "$offset" "$width") == "$(elf_bytes "/proc/$$/exe" "$offset" "$width")" ]] ||
+          die "DMInstall.bin 的 ELF 架构与本机 64 位用户空间不符"
+      done ;;
+    2321*) ;;
+    *) die "安装介质不是可识别的 Linux ELF 或自解压脚本" ;;
+  esac
+}
+
+check_iso() {
+  [[ $(elf_bytes "$1" 32769 5) == 4344303031 ]] || die "未检测到 ISO 9660 文件系统：$1"
+}
+if [[ -z $url ]]; then
+  if [[ $media_type == iso ]]; then check_iso "$media"; else check_binary; fi
+fi
 printf '平台与介质匹配：%s\n' "$image"
 # 查询已登记或将由 useradd 使用的主目录，无需创建账户。
 if getent passwd dmdba >/dev/null; then
@@ -150,16 +242,21 @@ disk_budget() {
   printf '磁盘预算 %s MiB：%s（设备 %s）\n' "$required_mib" "$dest" "$dev" >&2
   printf '%s %s %s\n' "$dev" "$free_kib" "$required_mib"
 }
-software_budget=$(disk_budget "$DM_INSTALL_DIR" 5120)
-data_budget=$(disk_budget "$DM_DATA_DIR" "$((2048 + 2 * ${LOG_SIZE:-4096}))")
-temp_budget=$(disk_budget "$DM_INSTALL_TMPDIR" 2048)
-printf '%s\n' "$software_budget" "$data_budget" "$temp_budget" | awk '
-  {dev=$1; need[dev]+=$3; if (!(dev in avail) || $2 < avail[dev]) avail[dev]=$2}
-  END {for (d in need) {
-    printf "设备 %s：可用 %.0f MiB，合计需要 %.0f MiB。\n", d, int(avail[d]/1024), need[d]
-    if (avail[d] < need[d]*1024) failed=1
-  } exit failed}
-' || die "磁盘可用空间不足"
+check_space() {
+  local software_budget data_budget temp_budget
+  software_budget=$(disk_budget "$DM_INSTALL_DIR" 5120)
+  data_budget=$(disk_budget "$DM_DATA_DIR" "$((2048 + 2 * ${LOG_SIZE:-4096}))")
+  # ZIP 下载前先预留压缩包；拿到目录后按实际解压大小再校验。
+  temp_budget=$(disk_budget "$DM_INSTALL_TMPDIR" "$((2048 + $1))")
+  printf '%s\n' "$software_budget" "$data_budget" "$temp_budget" | awk '
+    {dev=$1; need[dev]+=$3; if (!(dev in avail) || $2 < avail[dev]) avail[dev]=$2}
+    END {for (d in need) {
+      printf "设备 %s：可用 %.0f MiB，合计需要 %.0f MiB。\n", d, int(avail[d]/1024), need[d]
+      if (avail[d] < need[d]*1024) failed=1
+    } exit failed}
+  ' || die "磁盘可用空间不足"
+}
+check_space "$(((download_bytes + 1048575) / 1048576))"
 if (( check_only )); then exit 0; fi
 (( EUID == 0 )) || die "请以 root 执行安装"
 xml_text() { printf '%s' "$1" | sed 's/\&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
@@ -193,6 +290,8 @@ made_user=0
 new_user_home=''
 made_credentials=0
 config=''
+media_dir=''
+mount_attempted=0
 root_started=0
 registration_started=0
 owned_dirs=()
@@ -215,6 +314,12 @@ finish() {
   if [[ -n ${ZSH_VERSION:-} ]]; then trap - ZERR; fi
   trap '' HUP INT TERM
   set +eu
+  if [[ -n $media_dir ]]; then
+    if (( mount_attempted )) && mountpoint -q -- "$media_dir/iso"; then
+      umount -- "$media_dir/iso" || { echo "卸载失败，保留挂载目录：$media_dir/iso" >&2; failed=1; }
+    fi
+    if (( ! failed )); then rm -rf --one-file-system -- "$media_dir" || failed=1; fi
+  fi
   if [[ -n $config ]]; then rm -f -- "$config" || failed=1; fi
   if (( rc == 0 )); then exit "$failed"; fi
   echo "安装失败（退出码 ${rc}），正在回退。" >&2
@@ -266,6 +371,67 @@ trap 'finish $?' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+if [[ -n $url || $media_type == iso ]]; then
+  media_dir=$(mktemp -d -- "$DM_INSTALL_TMPDIR/dm8-media.XXXXXXXX")
+  chmod 0711 "$media_dir"
+fi
+if [[ -n $url ]]; then
+  media=$media_dir/package
+  printf '正在下载达梦开发版（%s MiB）……\n' "$(((download_bytes + 1048575) / 1048576))" >&2
+  fetch -o "$media" "$url"
+  [[ $(stat -c %s -- "$media") == "$download_bytes" ]] || die "官方介质下载大小不符"
+  if [[ $media_type == bin ]]; then chmod 0755 "$media"; fi
+fi
+if [[ $media_type == zip ]]; then
+  # 只读取唯一的安装载荷，固定输出路径，不展开归档中的路径。
+  zip_payload() {
+    python3 - "$media_dir" "$1" <<'PYZIP'
+import hashlib, os, re, sys, zipfile
+directory, action = sys.argv[1:]
+with zipfile.ZipFile(os.path.join(directory, "package")) as archive:
+    files = archive.infolist()
+    candidates = [f for f in files if f.filename.lower().endswith(".iso")
+                  or f.filename.split("/")[-1] == "DMInstall.bin"]
+    if len(candidates) != 1: sys.exit("官方 ZIP 中找不到唯一的 ISO 或 DMInstall.bin")
+    member = candidates[0]
+    kind = "iso" if member.filename.lower().endswith(".iso") else "bin"
+    if action == "inspect":
+        print(kind, member.file_size)
+    else:
+        digest = hashlib.sha256()
+        with archive.open(member) as src, open(os.path.join(directory, "payload"), "xb") as dst:
+            while True:
+                block = src.read(1024 * 1024)
+                if not block: break
+                digest.update(block)
+                dst.write(block)
+        sums = [f for f in files if f.filename.lower() == member.filename.lower() + "_sha256.txt"]
+        if sums:
+            if len(sums) != 1 or sums[0].file_size > 8192: sys.exit("异常的 SHA256 校验文件")
+            hashes = re.findall(rb"(?i)\b[0-9a-f]{64}\b", archive.read(sums[0]))
+            if digest.hexdigest().encode() not in [h.lower() for h in hashes]:
+                sys.exit("官方 ZIP 内的介质 SHA256 校验失败")
+PYZIP
+  }
+  payload=$(zip_payload inspect)
+  media_type=${payload%% *}
+  payload_bytes=${payload#* }
+  check_space "$(((payload_bytes + 1048575) / 1048576))"
+  printf '正在解包并检查介质：%s\n' "$media_type" >&2
+  zip_payload extract
+  media=$media_dir/payload
+  if [[ $media_type == bin ]]; then chmod 0755 "$media"; fi
+fi
+if [[ $media_type == iso ]]; then
+  check_iso "$media"
+  mkdir "$media_dir/iso"
+  mount_attempted=1
+  mount -t iso9660 -o loop,ro,nodev,nosuid -- "$media" "$media_dir/iso"
+  media=$media_dir/iso/DMInstall.bin
+  [[ -f $media ]] || die "ISO 根目录缺少 DMInstall.bin"
+fi
+check_binary
 
 if ! getent group dinstall >/dev/null; then
   groupadd dinstall

@@ -1,16 +1,42 @@
 """Run the installer with sandbox paths, simulated system administration and DM media."""
+import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import unittest
+import zipfile
 import xml.etree.ElementTree as ET
 
 SCRIPT = Path(__file__).resolve().parents[1] / "install-dameng-dm8-standalone-linux.sh"
 
 # Only calls below handle accounts, systemd, and ownership in this simulation.
 HOST = r'''
+curl() {
+  local last
+  for last in "$@"; do :; done
+  case $last in
+    */page/data) cat "$ROOT/catalog";;
+    */download/32/0/105) cat "$ROOT/link";;
+    https://download.dameng.com/*)
+      case " $* " in
+        *" --head "*) printf 'content-length: %s\r\n' "$(wc -c < "$ROOT/archive" | tr -d ' ')";;
+        *) while [[ $1 != -o ]]; do shift; done
+           cp "$ROOT/archive" "$2";;
+      esac ;;
+    *) return 1;;
+  esac
+}
+mount() {
+  local dest
+  for dest in "$@"; do :; done
+  cp "$ROOT/DMInstall.bin" "$dest/DMInstall.bin"
+  touch "$ROOT/mounted"
+}
+mountpoint() { test -f "$ROOT/mounted"; }
+umount() { rm "$ROOT/mounted"; }
 uname() {
   case "$1" in -s) echo Linux;; -r) echo simulated;; -m) echo "$TEST_CPU";; esac
 }
@@ -129,12 +155,45 @@ class Installer(unittest.TestCase):
                 env['TEST_CORES'] = '1'
             if scenario == 'low_disk':
                 env['TEST_FREE'] = str(17 * 1024**2 - 1)
+            success = scenario in ('success', 'iso', 'online', 'online_bin', 'online_direct_iso', 'online_direct_bin')
+            checking = scenario in ('check', 'split_ok', 'split_low', 'online_check')
+            online = scenario.startswith('online')
+            if online or scenario.startswith('iso'):
+                image_name = 'dm8_20261109_x86_CentOS7_64.iso'
+                disk = root / image_name
+                disk.write_bytes(bytes(32769) + b'CD001')
+                env['TEST_FREE'] = str(20 * 1024**2)
+                if online:
+                    cpus = [{'cpuId': '0', 'cpuName': 'X86', 'osInfos': [{'id': '105', 'name': 'CentOS7'}]}]
+                    group = {'dbVersionName': 'DM8', 'dbVersion': '32', 'dataSelectInfos': cpus}
+                    (root / 'catalog').write_text(json.dumps({'result': {'dm8Data': [group]}}))
+                    url = '/eco/adapter/DM8/202611/' + image_name.replace('.iso', '.zip')
+                    with zipfile.ZipFile(root / 'archive', 'w') as package:
+                        payload = media if scenario == 'online_bin' else disk
+                        package.write(payload, payload.name)
+                        digest = hashlib.sha256(payload.read_bytes()).hexdigest()
+                        if scenario == 'online_bad_hash':
+                            digest = '0' * 64
+                        package.writestr(payload.name + '_sha256.txt', digest)
+                    if scenario in ('online_direct_iso', 'online_direct_bin'):
+                        direct = disk if scenario == 'online_direct_iso' else media
+                        url = '/eco/adapter/DM8/202611/' + direct.name
+                        shutil.copyfile(direct, root / 'archive')
+                    if scenario == 'online_unmatched':
+                        (root / 'os-release').write_text('ID=centos\nVERSION_ID=8\n')
+                    (root / 'link').write_text(json.dumps({'success': True, 'result': {'url': url}}))
+                else:
+                    media = disk
             args = [shell, str(entry)]
-            if scenario in ('check', 'split_ok', 'split_low'):
+            if checking:
                 args.append('--check')
-            p = subprocess.run([*args, str(media)], env=env, capture_output=True, timeout=10)
-            self.assertEqual(p.returncode == 0, scenario in ('success', 'check', 'split_ok'), p.stderr)
-            if scenario in ('success', 'stuck'):
+            if not online:
+                args.append(str(media))
+            if success:
+                env['SCENARIO'] = 'success'
+            p = subprocess.run(args, env=env, capture_output=True, timeout=10)
+            self.assertEqual(p.returncode == 0, (success or scenario in ('check', 'split_ok', 'online_check')), p.stderr)
+            if success or scenario == 'stuck':
                 self.assertTrue((root / 'passwords').exists(), p.stderr)
                 self.assertEqual((root / 'passwords').stat().st_mode & 0o777, 0o600)
                 params = ET.parse(root / 'observed.xml').find('DB_PARAMS')
@@ -146,16 +205,20 @@ class Installer(unittest.TestCase):
                 for name in ('passwords', 'user', 'group', 'dmdba', 'svc.conf',
                              'DmAPService.service', 'DmServiceDMSERVER.service'):
                     self.assertFalse((root / name).exists(), (name, p.stderr))
-                if scenario in ('media_failure', 'sql_failure'):
+                if scenario in ('media_failure', 'sql_failure', 'iso_failure'):
                     self.assertTrue((root / 'observed.xml').exists(), p.stderr)
-                else:
+                elif scenario != 'online_bad_hash':
                     self.assertFalse((root / 'lock').exists(), p.stderr)
             self.assertFalse(list(root.glob('dm8-install.*')))
+            self.assertFalse(list(root.glob('dm8-media.*')))
+            self.assertFalse((root / 'mounted').exists())
 
     def test_install_and_preflight(self):
         for shell in ('bash', 'zsh'):
             for scenario in ('check', 'wrong_os', 'wrong_cpu', 'low_cpu', 'low_memory',
-                             'low_disk', 'split_ok', 'split_low', 'media_failure', 'sql_failure', 'stuck', 'success'):
+                             'low_disk', 'split_ok', 'split_low', 'media_failure', 'sql_failure', 'stuck', 'success', 'iso',
+                             'iso_failure', 'online', 'online_check', 'online_bin', 'online_bad_hash',
+                             'online_unmatched', 'online_direct_bin', 'online_direct_iso'):
                 with self.subTest(shell=shell, scenario=scenario):
                     self.exercise(shell, scenario)
 

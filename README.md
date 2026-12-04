@@ -1,16 +1,25 @@
 # 达梦 DM8 单机开发环境安装
 
-**仅适用于开发环境，禁止用于生产环境。** 脚本为使用 systemd 的 Linux 主机安装一个 DM8 实例。准备与主机匹配的官方开发版安装介质，挂载到 /mnt/dm，确保 dmdba 能访问其中的 DMInstall.bin。
+**仅适用于开发环境，禁止用于生产环境。** 在目标 Linux 开发机上直接运行脚本。省略介质路径时，脚本根据发行版、版本和 CPU 查询达梦在线服务平台的开发版下载目录，并从平台返回的官方文件地址下载安装。
 
 ```bash
-# 只检查系统、CPU 和介质，无需 root
-./install-dameng-dm8-standalone-linux.sh --check /mnt/dm/DMInstall.bin
+# 推荐：自动选包、下载并安装
+sudo bash install-dameng-dm8-standalone-linux.sh
 
-# 安装（可将 bash 换成 zsh）
+# 仅预检并显示匹配的官方 URL 和大小，无需 root，也不会下载整包
+bash install-dameng-dm8-standalone-linux.sh --check
+```
+
+在线模式需要 curl、Python 3 和到 eco.dameng.com、download.dameng.com 的 HTTPS 连接。脚本按官方目录实时匹配；找不到唯一适配版本会报错。官方 ZIP 会被解出唯一的 ISO 或 DMInstall.bin，有随包 SHA256 时会校验。下载使用 DM_INSTALL_TMPDIR，下载前按包大小检查空间，解包前按包中载荷的实际大小复查。[达梦开发版下载](https://eco.dameng.com/download/)
+
+**已有本地介质时**，可传 ISO 或 DMInstall.bin。ISO 会被只读挂载，安装结束或可处理的失败退出时自动卸载；已挂载的 BIN 可直接运行。两种形式均支持 Bash、Zsh 和 `--check`。
+
+```bash
+sudo zsh install-dameng-dm8-standalone-linux.sh /opt/media/dm8_20240116_x86_rh7_64.iso
 sudo bash install-dameng-dm8-standalone-linux.sh /mnt/dm/DMInstall.bin
 ```
 
-脚本优先从 Linux loop 设备读取原始镜像文件名。对于单独复制的 DMInstall.bin，请把原始发行包名称传入 DM_MEDIA_NAME。例如，在 CentOS 7 x86_64 开发机上使用对应 rh7 介质时：
+对于单独复制出来的 BIN，或已改名而无法识别的 ISO，用 DM_MEDIA_NAME 传入真实原始发行包名称。示例：
 
 ```bash
 sudo env DM_MEDIA_NAME=dm8_20240116_x86_rh7_64.iso \
@@ -59,4 +68,4 @@ systemctl status DmServiceDMSERVER.service
 | 数据目录 | 2048 MiB 加两份重做日志，未指定 LOG_SIZE 时每份按 4096 MiB 估算 |
 | 安装临时目录 | 2048 MiB，默认 /tmp，可用 DM_INSTALL_TMPDIR 指定已存在的目录 |
 
-这些数值是本脚本为开发机选择的预算。同一文件系统上的三项需求相加，分盘部署分别计算；尚未创建的目录按最近的现有父目录检查。使用默认参数且全部位于同一文件系统时，需有 **17 GiB** 可用空间。[达梦硬件环境需求](https://eco.dameng.com/document/dm/zh-cn/pm/installation-introduction.html) · [达梦安装临时空间说明](https://eco.dameng.com/document/dm/zh-cn/faq/faq-dm-install.html)
+这些数值是本脚本为开发机选择的预算。同一文件系统上的三项需求相加，分盘部署分别计算；尚未创建的目录按最近的现有父目录检查。使用默认参数且全部位于同一文件系统时，本地安装需有 **17 GiB** 可用空间。在线安装还需临时容纳官方发行包和解出的载荷。[达梦硬件环境需求](https://eco.dameng.com/document/dm/zh-cn/pm/installation-introduction.html) · [达梦安装临时空间说明](https://eco.dameng.com/document/dm/zh-cn/faq/faq-dm-install.html)
