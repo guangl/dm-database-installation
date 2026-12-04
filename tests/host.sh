@@ -40,18 +40,27 @@ getent() {
   case "$1" in
     passwd) [[ -f "$ROOT/user" ]] || return 2
       printf 'dmdba:x:1200:1200::%s/dmdba:/bin/bash\n' "$ROOT" ;;
-    group) [[ -f "$ROOT/group" ]] || return 2; echo dinstall:x:1200: ;;
+    group)
+      if [[ $2 == dmdba ]]; then
+        [[ -f $ROOT/auth-group ]] || return 2
+        if [[ -f $ROOT/auth-member ]]; then echo dmdba:x:1201:dmdba; else echo dmdba:x:1201:; fi
+      else
+        [[ -f $ROOT/group ]] || return 2
+        echo dinstall:x:1200:
+      fi ;;
   esac
 }
 id() {
   [[ -f "$ROOT/user" ]] || return 1
-  case "$1" in -gn) echo dinstall;; -u) echo 1200;; esac
+  case "$1" in -Gn) if [[ -f $ROOT/auth-member ]]; then echo 'dinstall dmdba'; else echo dinstall; fi;; -gn) echo dinstall;; -u) echo 1200;; esac
 }
 useradd() {
   if [[ $1 == -D ]]; then echo "HOME=$ROOT"; else touch "$ROOT/user"; mkdir "$ROOT/dmdba"; fi
 }
-groupadd() { touch "$ROOT/group"; }
-groupdel() { rm "$ROOT/group"; }
+groupadd() { if [[ $1 == dmdba ]]; then touch "$ROOT/auth-group"; else touch "$ROOT/group"; fi; }
+groupdel() { if [[ $1 == dmdba ]]; then rm "$ROOT/auth-group"; else rm "$ROOT/group"; fi; }
+usermod() { [[ "$*" == '-a -G dmdba dmdba' ]] && touch "$ROOT/auth-member"; }
+gpasswd() { [[ "$*" == '-d dmdba dmdba' ]] && rm "$ROOT/auth-member"; }
 userdel() { rm "$ROOT/user"; if [[ $1 == -r ]]; then rm -r "$ROOT/dmdba"; fi; }
 df() {
   if [[ $SCENARIO == split* ]]; then
@@ -66,6 +75,8 @@ df() {
 systemctl() {
   if [[ $1 == show ]]; then
     if [[ -f "$ROOT/$4" || ( $SCENARIO == check_service && $4 == DmAPService.service ) ]]; then echo LoadState=loaded; else echo LoadState=not-found; return 4; fi
+  elif [[ $1 == restart ]]; then
+    [[ -e $ROOT/osauth-configured ]] && touch "$ROOT/osauth-restarted"
   elif [[ $1 == stop && $SCENARIO == stuck ]]; then return 1
   fi
 }
@@ -80,7 +91,11 @@ rm() { "$GNU_RM" "$@"; }
 realpath() { "$GNU_REALPATH" "$@"; }
 mktemp() { "$GNU_MKTEMP" "$@"; }
 bash() {
-  if [[ $1 == -c ]]; then return 0; fi
+  if [[ $1 == -c ]]; then
+    if [[ $2 == *'/dev/tcp/'* ]]; then return 0; fi
+    command bash "$@"
+    return
+  fi
   case "${1##*/}" in
     root_installer.sh) touch "$ROOT/DmAPService.service" "$ROOT/svc.conf";;
     dm_service_installer.sh) touch "$ROOT/DmService${5}.service";;

@@ -20,7 +20,7 @@ class InstallerTest < Minitest::Test
   # The simulated server only sees the base commands used by the shell installer.
   SERVER_PATH = File.join(BUILD_DIR, 'bin')
   Dir.mkdir(SERVER_PATH)
-  %w[bash zsh awk cat chmod cp cut date dirname env grep head mkdir sha256sum rmdir sed sleep touch tr wc tar].each do |tool|
+  %w[bash zsh awk cat chmod cp cut date dirname env grep head mkdir mv sha256sum rmdir sed sleep touch tr wc tar].each do |tool|
     src = ENV.fetch('PATH').split(':').map { |dir| File.join(dir, tool) }.find { |p| File.executable?(p) }
     File.symlink(src, File.join(SERVER_PATH, tool))
   end
@@ -37,7 +37,7 @@ class InstallerTest < Minitest::Test
                online_debian online_arch online_arch_rh7 online_debian_centos online_no_hash].freeze
   CHECKS = %w[check check_busy check_record check_service split_ok split_low online_check online_api_check].freeze
   FAILURES = %w[force_wrong_os invalid_charset wrong_os wrong_cpu low_cpu low_memory low_disk media_failure
-                sql_failure stuck iso_failure online_bad_hash online_bad_helper online_two_payloads online_unmatched truncated_pipe].freeze
+                sql_failure osauth_denied stuck iso_failure online_bad_hash online_bad_helper online_two_payloads online_unmatched truncated_pipe].freeze
 
   def environment
     low_memory = %w[low_memory force_resources].include?(@scenario)
@@ -107,6 +107,7 @@ class InstallerTest < Minitest::Test
     assert_includes stderr, '已有安装记录' if @scenario == 'check_record'
     assert_includes stderr, '服务已存在：DmAPService.service' if @scenario == 'check_service'
     assert_includes stderr, 'CHARSET 仅支持 0（GB18030）或 1（UTF-8）' if @scenario == 'invalid_charset'
+    assert_includes stderr, '未能确认操作系统认证会话' if @scenario == 'osauth_denied'
     assert_equal 2, stderr.scan('已按 --force 继续').size if @scenario == 'force_resources'
     assert_equal @success ? 1 : 0, stderr.scan('【安装完成】本实例仅供开发和联调，禁止用于生产环境。').size
     assert stderr.rstrip.end_with?('验证备份恢复及故障切换方案。') if @success
@@ -121,6 +122,11 @@ class InstallerTest < Minitest::Test
         assert_includes output, 'vendor-install-detail'
         refute_includes stdout + stderr, 'vendor-install-detail'
         assert_includes stderr, '正在注册并启动'
+        assert_includes stderr, 'disql /@localhost:5236 as sysdba'
+        cmd = 'source "$1"; printf "%s\n" "$DM_HOME" "$(command -v disql)" "${LD_LIBRARY_PATH%%:*}"'
+        paths, status = Open3.capture2({'HOME' => File.join(@root, 'dmdba')}, 'bash', '-c', cmd, 'bash', 'dmdba/.bash_profile')
+        assert status.success?
+        assert_equal [@home, File.join(@home, 'bin/disql'), File.join(@home, 'bin')], paths.lines.map(&:chomp)
         File.readlines('passwords', chomp: true).each do |line|
           assert_includes output.lines.map(&:chomp), line
           refute_includes stdout + stderr, line.split('=', 2).last
@@ -137,7 +143,7 @@ class InstallerTest < Minitest::Test
       %w[PAGE_SIZE EXTENT_SIZE].each { |key| assert_equal '32', params.fetch(key) }
       refute_equal params.fetch('SYSDBA_PWD'), params.fetch('SYSAUDITOR_PWD')
     else
-      %w[passwords user group dmdba svc.conf DmAPService.service DmServiceDMSERVER.service].each do |name|
+      %w[passwords user group auth-member auth-group dmdba svc.conf DmAPService.service DmServiceDMSERVER.service].each do |name|
         refute File.exist?(name), name
       end
       if %w[media_failure sql_failure iso_failure].include?(@scenario)
@@ -227,6 +233,9 @@ class InstallerTest < Minitest::Test
           assert status.success?, out
           assert File.exist?(File.join(second_home, 'data/DAMENG/dm.ini'))
           assert_equal original_profile, File.binread('dmdba/.bash_profile')
+          out, status = Open3.capture2e('bash', '-c', 'source "$1"; command -v disql', 'bash', File.join(second_home, 'dm8-env.sh'))
+          assert status.success?, out
+          assert_equal File.join(second_home, 'bin/disql'), out.chomp
           assert File.exist?('passwords-SECOND')
           out, status = uninstall(first, '--yes')
           refute status.success?
@@ -252,8 +261,8 @@ class InstallerTest < Minitest::Test
           @scenario = 'success'
           if account == 'existing'
             FileUtils.mkdir_p('dmdba')
-            File.write('dmdba/.bash_profile', "original\n")
-            FileUtils.touch(%w[user group dmdba/keep])
+            File.write('dmdba/.bash_profile', "# original\n")
+            FileUtils.touch(%w[user group auth-group dmdba/keep])
             @external_data = File.join(File.realpath('.'), 'new parent/data')
           end
           FileUtils.touch('mountinfo')
@@ -263,13 +272,14 @@ class InstallerTest < Minitest::Test
           assert File.exist?('passwords')
           out, status = uninstall(env, '--yes')
           assert status.success?, out
-          %w[passwords svc.conf record DmServiceDMSERVER.service DmAPService.service javatmp new\ parent].each do |path|
+          %w[passwords auth-member svc.conf record DmServiceDMSERVER.service DmAPService.service javatmp new\ parent].each do |path|
             refute File.exist?(path), path
           end
           assert_empty Dir.glob('dm8-install-log-*')
           assert File.exist?('DMInstall.bin')
+          assert_equal account == 'existing', File.exist?('auth-group')
           if account == 'existing'
-            assert_equal "original\n", File.read('dmdba/.bash_profile')
+            assert_equal "# original\n", File.read('dmdba/.bash_profile')
             %w[group user dmdba/keep].each { |path| assert File.exist?(path) }
             refute File.exist?(@home)
           else

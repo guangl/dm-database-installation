@@ -10,7 +10,9 @@ die() {
 }
 
 usage() {
-  echo "用法：sudo bash $script_name [--check | --yes]"
+  printf '%s\n' "用法：sudo bash $script_name [--check | --yes]" \
+    '  --check  预览卸载范围（默认）' \
+    '  --yes    停止实例，永久删除本次安装的软件和数据库'
 }
 
 parse_args() {
@@ -77,6 +79,20 @@ check_account() {
   if [[ -n $gid || ! -f $record/removing ]]; then
     [[ -n $gid && $gid == "$(cat "$record/gid")" ]] || die 'dinstall 组已改变'
   fi
+  remove_auth_group=0
+  if [[ -f $record/auth-group ]]; then
+    local auth_gid saved_auth_gid
+    { IFS= read -r saved_auth_gid && IFS= read -r remove_auth_group; } < "$record/auth-group" || die '认证组记录不完整'
+    [[ $saved_auth_gid =~ ^[0-9]+$ && $remove_auth_group == [01] ]] || die '认证组记录无效'
+    auth_gid=$(getent group dmdba | cut -d: -f3) || auth_gid=''
+    if [[ -n $auth_gid || ! -f $record/removing ]]; then
+      [[ -n $auth_gid && $auth_gid == "$saved_auth_gid" ]] || die 'dmdba 认证组已改变'
+    fi
+    if (( remove_auth_group )) && [[ -n $auth_gid ]]; then
+      [[ -z $(getent group dmdba | cut -d: -f4 | tr ',' '\n' | grep -vx dmdba) &&
+         -z $(getent passwd | awk -F: -v gid="$auth_gid" '$4==gid {print $1}') ]] || die 'dmdba 认证组已有其他用户'
+    fi
+  fi
   if [[ -f $record/remove-group && -n $gid ]]; then
     [[ -z $(getent group dinstall | cut -d: -f4 | tr ',' '\n' | grep -vx dmdba) &&
        -z $(getent passwd | awk -F: -v gid="$gid" '$4==gid && $1!="dmdba" {print $1}') ]] ||
@@ -125,7 +141,21 @@ preview_services() {
   server_file=$(inspect_unit "$unit") || die "无法检查 $unit"
   ap_file=''
   if (( ! secondary )); then ap_file=$(inspect_unit DmAPService.service) || die '无法检查 DmAPService'; fi
-  printf '实例配置：%s\n软件目录：%s\n将注销的服务：%s %s\n' "$data/$db/dm.ini" "$home" "${server_file:-（实例服务已注销）}" "${ap_file:-（辅助服务已注销）}"
+  printf '【卸载目标】\n  实例名称：%s\n  数据库名：%s\n  软件目录：%s\n  数据目录：%s\n  实例配置：%s\n' \
+    "$instance" "$db" "$home" "$data" "$data/$db/dm.ini"
+  printf '\n【服务处理】\n'
+  if [[ -n $server_file ]]; then
+    printf '  停止并注销：%s\n' "$server_file"
+  else
+    printf '  已注销：%s\n' "$unit"
+  fi
+  if (( secondary )); then
+    echo '  保留共享服务：DmAPService.service'
+  elif [[ -n $ap_file ]]; then
+    printf '  停止并注销：%s\n' "$ap_file"
+  else
+    echo '  已注销：DmAPService.service'
+  fi
 }
 
 remove_services() {
@@ -134,6 +164,7 @@ remove_services() {
   for file in "$server_file" "$ap_file"; do
     [[ -n $file ]] || continue
     name=${file##*/}
+    printf '  正在停止并注销：%s\n' "$name"
     systemctl stop "$name"
     systemctl disable "$name"
     rm -f -- "$file"
@@ -166,7 +197,7 @@ remove_object() (
 )
 
 process_objects() {
-  local action=$1 kind identity target
+  local action=$1 kind identity target label
   while IFS= read -r -d '' kind; do
     IFS= read -r -d '' identity && IFS= read -r -d '' target || die '安装记录被截断'
     [[ $target == /* && $target != / ]] || die '安装记录中的路径无效'
@@ -179,7 +210,13 @@ process_objects() {
       *) die '无法识别安装记录中的对象';;
     esac
     if [[ $action == check ]]; then
-      printf '%s  %s\n' "$kind" "$target"
+      case $kind in
+        tree) label='删除目录及其内容' ;;
+        empty) label='移除空目录' ;;
+        file) label='删除文件' ;;
+        account-home) label='核对账户主目录' ;;
+      esac
+      printf '  %s：%s\n' "$label" "$target"
     elif [[ $kind != account-home ]]; then
       remove_object "$kind" "$identity" "$target"
     fi
@@ -218,24 +255,33 @@ main() {
   check_account
   check_shared_services
   preview_services
+  printf '\n【文件与账户处理】\n'
   process_objects check
   check_profile
+  if [[ -f $record/auth-group ]]; then echo '  撤销安装时添加的认证组成员：dmdba'; fi
+  if (( remove_auth_group )); then echo '  删除安装时创建的认证组：dmdba'; fi
+  if [[ -f $record/remove-user ]]; then echo '  删除安装时创建的用户：dmdba'; fi
+  if [[ -f $record/remove-group ]]; then echo '  删除安装时创建的组：dinstall'; fi
+  if [[ -f $record/restore-profile ]]; then printf '  恢复安装前的配置：%s/.bash_profile\n' "$account_home"; fi
   if [[ $mode == --check ]]; then
-    if [[ -f $record/remove-user ]]; then echo '将删除本次创建的用户 dmdba'; fi
-    if [[ -f $record/remove-group ]]; then echo '将删除本次创建的组 dinstall'; fi
-    if [[ -f $record/restore-profile ]]; then echo '将恢复已有主目录的 .bash_profile'; fi
-    echo '预检完成。--yes 将永久删除本次安装的软件和数据库。'
+    printf '\n【预检完成】本次仅预览。核对以上范围后，使用 --yes 永久删除本次安装的软件和数据库。\n'
     return
   fi
   : > "$record/removing"
+  printf '\n【正在卸载】实例 %s，数据库 %s\n' "$instance" "$db"
   remove_services
   process_objects check > /dev/null
+  echo '  正在清理安装文件并处理账户配置……'
   restore_profile
   process_objects remove
+  if [[ -f $record/auth-group ]] && getent passwd dmdba >/dev/null && [[ " $(id -Gn dmdba) " == *" dmdba "* ]]; then
+    gpasswd -d dmdba dmdba
+  fi
+  if (( remove_auth_group )) && getent group dmdba >/dev/null; then groupdel dmdba; fi
   if [[ -f $record/remove-user ]] && getent passwd dmdba >/dev/null; then userdel dmdba; fi
   if [[ -f $record/remove-group ]] && getent group dinstall >/dev/null; then groupdel dinstall; fi
   rm -rf -- "$record"
-  echo '本次安装资源已清理。'
+  printf '\n【卸载完成】实例 %s（数据库 %s）的安装资源已清理。\n' "$instance" "$db"
 }
 
 {

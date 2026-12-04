@@ -69,6 +69,19 @@ sudo env DM_MEDIA_NAME=dm8_20240116_x86_rh7_64.iso \
 
 首次安装自动创建 dinstall 组和 dmdba 用户。若账户已存在，脚本检查其主组并使用账户登记的主目录。默认实例配置为 dmdba 主目录下的 dmdbms/data/DAMENG/dm.ini。安装成功后服务随系统启动。
 
+管理员可在数据库主机上执行 `sudo -H -u dmdba /bin/bash -l`，以操作系统用户 dmdba 进入 Bash 登录会话。首次安装会在该账户的 `.bash_profile` 中加载主实例的环境，设置 `DM_HOME`，并将其 `bin` 目录放在 `PATH` 和 `LD_LIBRARY_PATH` 首位。登录后用 `command -v disql` 可查看当前使用的客户端。
+
+每个实例的软件目录中都有 `dm8-env.sh`。附加实例安装完成时会打印该实例的 `source` 命令，在当前 Bash 会话中执行即可切换工具和动态库。新登录会话仍默认使用主实例。
+
+**操作系统认证登录数据库**：安装器将 Linux 用户 dmdba 加入同名认证组，保留其主组 dinstall 和已有附加组。安装器设置静态参数 `ENABLE_LOCAL_OSAUTH=1`，重启本次实例，并以 dmdba 身份验证当前数据库用户为 SYSDBA。启用后，本机 dmdba 组的成员可以免数据库密码登录为 SYSDBA，已有该组时请核对成员。使用默认端口时执行：
+
+```bash
+sudo -H -u dmdba /bin/bash -l
+disql /@localhost:5236 as sysdba
+```
+
+自定义端口使用安装结果中打印的命令。卸载主实例时，脚本会撤销安装时添加的认证组成员关系。[达梦本机身份验证说明](https://eco.dameng.com/document/dm/zh-cn/pm/identification-authentication.html)
+
 ## 同机安装多个实例或版本
 
 每次安装使用一个全新的软件目录和实例数据目录，已存在的目录（包括空目录）会导致安装退出。省略 `DM_DATA_DIR` 时使用 `$DM_INSTALL_DIR/data`。同机实例须使用不同的实例名、端口和互不重叠的安装布局；不同版本可分别传入对应版本的本地介质。
