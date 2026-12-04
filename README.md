@@ -97,6 +97,19 @@ curl -fsSL https://raw.githubusercontent.com/guangl/dm-database-installation/mai
 
 这些数值是本脚本为开发机选择的预算。同一文件系统上的三项需求相加，分盘部署分别计算；尚未创建的目录按最近的现有父目录检查。使用默认参数且全部位于同一文件系统时，本地安装需有 **17 GiB** 可用空间。在线安装还需临时容纳官方发行包和解出的载荷。[达梦硬件环境需求](https://eco.dameng.com/document/dm/zh-cn/pm/installation-introduction.html) · [达梦安装临时空间说明](https://eco.dameng.com/document/dm/zh-cn/faq/faq-dm-install.html)
 
+## 卸载单机开发实例
+
+在目标 Linux 开发机的仓库目录运行。先预览实例配置、软件路径和服务文件，确认已有可恢复的备份后再执行卸载。
+
+```bash
+sudo bash uninstall-dameng-dm8-standalone-linux.sh --check
+sudo bash uninstall-dameng-dm8-standalone-linux.sh --yes
+```
+
+省略参数时只预检。自定义安装须在两条命令中通过 `sudo env` 传入安装时使用的 `DM_INSTALL_DIR`、`DM_DATA_DIR`、`DB_NAME` 和 `INSTANCE_NAME`。脚本核对实例配置与 systemd 服务的启动路径，检测到其他达梦服务时中止。注销实例和 DmAPService 后，以 dmdba 身份调用安装目录中的 `uninstall.sh -i`，并检查 dmserver 已移除、原 dm.ini 仍在。[达梦命令行卸载说明](https://eco.dameng.com/document/dm/zh-cn/pm/install-uninstall.html)
+
+脚本保留 dmdba、dinstall、安装日志和初始凭据，不递归清理数据目录。再次安装前，请归档原数据及凭据，并核对遗留的软件目录和 `/etc/dm_svc.conf`，安装脚本会拒绝覆盖已有路径。
+
 ## 退出码与排查
 
 `0` 表示当前模式成功，`1` 表示通用失败。安装阶段的 `129`、`130`、`143` 分别对应挂断、中断和终止信号；外部工具还可能返回自身的退出码。查看第一条具体报错，再核对回退结果。[退出码、Description 和排查示例](docs/exit-codes.md)
