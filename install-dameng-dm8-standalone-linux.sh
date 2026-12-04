@@ -87,7 +87,7 @@ case $cpu in
   *) die "脚本尚无 $cpu 的 DM8 介质匹配规则" ;;
 esac
 [[ -d /run/systemd/system ]] || die "需要正在运行的 systemd"
-catalog=https://raw.githubusercontent.com/guangl/dm-database-installation/media-catalog/catalog.json
+catalog=https://raw.githubusercontent.com/guangl/dm-database-installation/media-catalog/catalog.tsv
 fetch() { curl --fail --silent --show-error --proto '=https' --connect-timeout 15 --retry 2 "$@"; }
 resolve_download() {
   local product model_text os_label snapshot fallback_label=''
@@ -122,35 +122,22 @@ resolve_download() {
   esac
   if ! snapshot=$(fetch --retry 0 --max-time 10 "$catalog"); then
     snapshot=$(fetch --max-time 15 -H 'Accept: application/vnd.github.raw+json' \
-      'https://api.github.com/repos/guangl/dm-database-installation/contents/catalog.json?ref=media-catalog') || return 1
+      'https://api.github.com/repos/guangl/dm-database-installation/contents/catalog.tsv?ref=media-catalog') || return 1
   fi
-  printf '%s' "$snapshot" | python3 -c '
-import json, re, sys
-cpu, os_name, fallback = [x.casefold().strip() for x in sys.argv[1:]]
-rows = json.load(sys.stdin)
-def target_label(row):
-    if "os_release" not in row:  # Snapshots published before normalized targets.
-        return row["os"].casefold().replace("统信 ", "").replace("麒麟", "kylin").replace(" ", "")
-    target = row["os_release"]
-    if target is None:
-        return None
-    return target["id"] + target["version_id"] + target["service_pack"]
-
-
-for label in (os_name, fallback):
-    if not label:
-        break
-    matches = [r["url"] for r in rows if r["version"] == "DM8"
-               and r["cpu"].casefold() == cpu and target_label(r) == label]
-    if matches:
-        break
-if len(matches) != 1:
-    sys.exit("官方目录中没有唯一匹配项：%s / %s" % (cpu, os_name))
-url = matches[0]
-if not re.fullmatch(r"https://download[.]dameng[.]com/eco/adapter/DM8/[A-Za-z0-9._/-]+", url) or ".." in url:
-    sys.exit("目录中含不可识别的下载地址")
-print(url)
-' "$product" "$os_label" "$fallback_label"
+  printf '%s\n' "$snapshot" | LC_ALL=C awk -F '\t' -v cpu="$product" -v primary="$os_label" -v fallback="$fallback_label" '
+    tolower($1) == tolower(cpu) {
+      if (NF != 3) { invalid = 1; next }
+      key = tolower($2)
+      count[key]++
+      urls[key] = $3
+    }
+    END {
+      key = tolower(primary)
+      if (!count[key] && fallback != "") key = tolower(fallback)
+      url = urls[key]
+      if (invalid || count[key] != 1 || url !~ /^https:\/\/download[.]dameng[.]com\/eco\/adapter\/DM8\/[A-Za-z0-9._\/-]+$/ || index(url, "..")) exit 1
+      print url
+    }'
 }
 
 media=''
@@ -159,6 +146,7 @@ download_bytes=0
 media_type=bin
 image=''
 if (( $# == 0 )); then
+  command -v curl >/dev/null || die "在线安装需要 curl；已有本地 ISO 或 BIN 时可直接传入文件路径"
   url=$(resolve_download) || die "无法为当前主机解析达梦官方开发版下载地址"
   image=${url##*/}
   case $image in
@@ -167,6 +155,9 @@ if (( $# == 0 )); then
     DMInstall.bin) media_type=bin ;;
     *) die "未知的官方介质格式：$image" ;;
   esac
+  if [[ $media_type == zip ]]; then
+    command -v sha256sum >/dev/null || die "在线 ZIP 安装需要 GNU coreutils 的 sha256sum"
+  fi
   download_bytes=$(fetch --head "$url" | awk 'tolower($1)=="content-length:" {gsub(/\r/,"",$2); n=$2} END {print n}')
   [[ $download_bytes =~ ^[1-9][0-9]*$ ]] || die "无法核实官方介质大小：$url"
   printf '官方介质：%s（%s 字节）\n' "$url" "$download_bytes"
@@ -337,7 +328,7 @@ listeners=$(ss -H -ltn "sport = :$PORT_NUM")
 [[ -z $listeners ]] || die "TCP $PORT_NUM 已被占用"
 generate_password() {
   local random
-  random=$(openssl rand -hex 16) || return 1
+  random=$(od -An -tx1 -N16 /dev/urandom | tr -d '[:space:]') || return 1
   [[ $random =~ ^[a-f0-9]{32}$ ]] || return 1
   printf 'Dm8_%s' "$random"
 }
@@ -444,6 +435,22 @@ if [[ -n $url || $media_type == iso ]]; then
   media_dir=$(mktemp -d -- "$DM_INSTALL_TMPDIR/dm8-media.XXXXXXXX")
   chmod 0711 "$media_dir"
 fi
+if [[ $media_type == zip ]]; then
+  stage='获取 ZIP 解包工具'
+  case $cpu in
+    x86_64) digest=a494faa4f09ba09d3c2d07d8ab7309d3cba051be749e8ee41f5974851f1a59a7 ;;
+    aarch64) digest=84ea19e047c6f536133384c92ed685ec45bc7cfd49630783e7e0f33ec82ec250 ;;
+    loongarch64) digest=5d38ab815228027d2d9ec72978d1a8cc4b8c5aa63c0c0e7521da80694a6c3f6f ;;
+  esac
+  helper_url="https://raw.githubusercontent.com/guangl/dm-database-installation/media-catalog/dmzip/$digest"
+  if ! fetch --retry 0 --max-time 20 -o "$media_dir/dmzip" "$helper_url"; then
+    fetch --max-time 30 -H 'Accept: application/vnd.github.raw+json' -o "$media_dir/dmzip" \
+      "https://api.github.com/repos/guangl/dm-database-installation/contents/dmzip/$digest?ref=media-catalog"
+  fi
+  actual_digest=$(sha256sum < "$media_dir/dmzip")
+  [[ ${actual_digest%% *} == "$digest" ]] || die "ZIP 解包工具的 SHA256 校验失败"
+  chmod 0700 "$media_dir/dmzip"
+fi
 if [[ -n $url ]]; then
   media=$media_dir/package
   stage='下载官方介质'
@@ -453,43 +460,13 @@ if [[ -n $url ]]; then
   if [[ $media_type == bin ]]; then chmod 0755 "$media"; fi
 fi
 if [[ $media_type == zip ]]; then
-  # 只读取唯一的安装载荷，固定输出路径，不展开归档中的路径。
-  zip_payload() {
-    python3 - "$media_dir" "$1" <<'PYZIP'
-import hashlib, os, re, sys, zipfile
-directory, action = sys.argv[1:]
-with zipfile.ZipFile(os.path.join(directory, "package")) as archive:
-    files = archive.infolist()
-    candidates = [f for f in files if f.filename.lower().endswith(".iso")
-                  or f.filename.split("/")[-1] == "DMInstall.bin"]
-    if len(candidates) != 1: sys.exit("官方 ZIP 中找不到唯一的 ISO 或 DMInstall.bin")
-    member = candidates[0]
-    kind = "iso" if member.filename.lower().endswith(".iso") else "bin"
-    if action == "inspect":
-        print(kind, member.file_size)
-    else:
-        digest = hashlib.sha256()
-        with archive.open(member) as src, open(os.path.join(directory, "payload"), "xb") as dst:
-            while True:
-                block = src.read(1024 * 1024)
-                if not block: break
-                digest.update(block)
-                dst.write(block)
-        sums = [f for f in files if f.filename.lower() == member.filename.lower() + "_sha256.txt"]
-        if sums:
-            if len(sums) != 1 or sums[0].file_size > 8192: sys.exit("异常的 SHA256 校验文件")
-            hashes = re.findall(rb"(?i)\b[0-9a-f]{64}\b", archive.read(sums[0]))
-            if digest.hexdigest().encode() not in [h.lower() for h in hashes]:
-                sys.exit("官方 ZIP 内的介质 SHA256 校验失败")
-PYZIP
-  }
   stage='解包与校验'
-  payload=$(zip_payload inspect)
+  payload=$("$media_dir/dmzip" inspect "$media_dir")
   media_type=${payload%% *}
   payload_bytes=${payload#* }
   check_space "$(((payload_bytes + 1048575) / 1048576))"
   printf '正在解包并检查介质：%s\n' "$media_type" >&2
-  zip_payload extract
+  "$media_dir/dmzip" extract "$media_dir"
   media=$media_dir/payload
   if [[ $media_type == bin ]]; then chmod 0755 "$media"; fi
 fi

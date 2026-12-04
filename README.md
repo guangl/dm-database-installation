@@ -15,11 +15,11 @@ curl -fsSL https://raw.githubusercontent.com/guangl/dm-database-installation/mai
 curl -fsSL https://raw.githubusercontent.com/guangl/dm-database-installation/main/install-dameng-dm8-standalone-linux.sh | bash -s -- --check
 ```
 
-在线安装及预检读取 GitHub 上的安装包目录，需要 curl、Python 3 及到 GitHub 和 download.dameng.com 的 HTTPS 连接（目录优先从 raw.githubusercontent.com 读取，超时或访问失败时改从 api.github.com 读取同一份文件）。每次运行只查询 GitHub 快照，并向所选文件地址核对大小。本地介质模式跳过在线选包。
+在线安装及预检读取 GitHub 上的安装包目录，使用 curl 获取制表符分隔的 Linux 介质索引，用系统 awk 匹配 CPU 和发行版。需要到 GitHub 和 download.dameng.com 的 HTTPS 连接（目录优先从 raw.githubusercontent.com 读取，超时或访问失败时改从 api.github.com 读取同一份文件）。每次运行只查询 GitHub 快照，并向所选文件地址核对大小。本地介质模式跳过在线选包。
 
 GitHub Action 每天北京时间 **03:17** 同步达梦下载页当前列出的 DM8 原生安装包，覆盖各 CPU 和操作系统组合。目录中的 `platform` 和 `os` 保留官网展示名。安装脚本根据 CPU 与 `os_release` 选包：其中 `id` 对应系统 ID，`version_id` 是介质针对的版本，`service_pack` 是补丁标识。Windows 和无法从包名或官网系统名确认 Linux 目标的条目为 `null`。脚本从主机的 `/etc/os-release` 读取 ID 和版本，再按下文的发行版规则匹配。供本脚本安装的条目限于匹配的 DM8 Linux 版本。全部解析成功后才发布，链接有变化时保留 Git 提交记录。可手动运行工作流刷新。[安装包目录 JSON](https://github.com/guangl/dm-database-installation/blob/media-catalog/catalog.json) · [同步记录](https://github.com/guangl/dm-database-installation/actions/workflows/media-catalog.yml)
 
-官方 ZIP 会被解出唯一的 ISO 或 DMInstall.bin，有随包 SHA256 时会校验。下载使用 DM_INSTALL_TMPDIR，下载前按包大小检查空间，解包前按包中载荷的实际大小复查。[达梦开发版下载](https://eco.dameng.com/download/)
+在线安装 ZIP 时，脚本从同一 GitHub 仓库下载当前 CPU 对应的静态解包工具（约 2.3 MiB），用 GNU coreutils 的 sha256sum 核对脚本固定的 SHA256 后在 DM_INSTALL_TMPDIR 中执行，结束时一并清理。该目录需要允许执行文件。在线预检和直接使用 ISO 或 BIN 均跳过工具下载。脚本会从官方 ZIP 解出唯一的 ISO 或 DMInstall.bin，有随包 SHA256 时会校验。下载使用 DM_INSTALL_TMPDIR，下载前按包大小检查空间，解包前按包中载荷的实际大小复查。[达梦开发版下载](https://eco.dameng.com/download/)
 
 **已有本地介质时**，在项目目录中可直接向脚本传入 ISO 或 DMInstall.bin。ISO 会被只读挂载，安装结束或可处理的失败退出时自动卸载；已挂载的 BIN 可直接运行。两种形式均支持 Bash、Zsh 和 `--check`。
 
