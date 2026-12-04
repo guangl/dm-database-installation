@@ -77,6 +77,9 @@ resolve_download() {
       esac ;;
   esac
   case $os_id in
+    debian)
+      os_label=debian$version
+      if [[ $cpu == x86_64 ]]; then os_label=rhel7; fi ;;
     rhel) os_label=rhel$major ;;
     centos) os_label=CentOS$major ;;
     ubuntu) os_label=Ubuntu$major ;;
@@ -154,6 +157,11 @@ else
   target=${target#*_}
   os_tag=${target%%_*}
   case "$os_id/$os_tag" in
+    debian/rh6|debian/rh7)
+      if [[ $cpu == x86_64 ]]; then
+        platform=$os_tag
+        printf 'Debian x86_64 使用达梦 REDHAT 系列介质：%s\n' "$os_tag"
+      fi ;;
     centos/centos"$major"|ubuntu/ubuntu"$major") platform=$os_tag ;;
   esac
   [[ $os_tag == "$platform" ]] || die "介质系统 $os_tag 与当前系统 $platform 不匹配"

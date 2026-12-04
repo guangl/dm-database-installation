@@ -43,6 +43,8 @@ sudo env DM_MEDIA_NAME=dm8_20240116_x86_rh7_64.iso \
 
 ## 兼容性检查
 
+**Debian x86_64** 在线安装会选择官网的 RHEL 7 开发版介质（文件名含 `x86_rh7_64`）。达梦官方 FAQ 说明 Debian 可使用 REDHAT 系列版本；这里的 RHEL 7 是脚本选取的构建版本。已在 Debian 13.8 x86_64 上实测 RH7 开发版介质：安装、建库和 systemd 服务启动成功。Debian 的其他 CPU 架构仍须匹配对应介质。[达梦产品 FAQ](https://eco.dameng.com/document/dm/zh-cn/faq/faq-dm-product#Debian%20用什么版本数据库？)
+
 按官方命名中的 CPU、系统版本、补丁标识和位数核对。当前脚本识别 RHEL/CentOS 的 rh 主版本、银河麒麟的 kylin 主版本，以及以 debian、ubuntu、uos、openeuler 加发行版版本号命名的介质。架构识别范围为 x86_64、aarch64 和 loongarch64。专用介质还须匹配可识别的 CPU 型号。无法识别的组合会在创建账户前退出。对于 ELF 入口还会核对实际二进制的架构；对于自解压脚本，平台判断依赖原始发行包名称。预检通过表示上述信息匹配，具体版本依赖仍由安装程序检查。[达梦官方介质命名说明](https://eco.dameng.com/document/dm/zh-cn/start/dm-version-acquisition.html)
 
 ## 安装参数

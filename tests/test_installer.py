@@ -155,16 +155,21 @@ class Installer(unittest.TestCase):
                 env['TEST_CORES'] = '1'
             if scenario == 'low_disk':
                 env['TEST_FREE'] = str(17 * 1024**2 - 1)
-            success = scenario in ('success', 'iso', 'online', 'online_bin', 'online_direct_iso', 'online_direct_bin')
+            success = scenario in ('success', 'iso', 'online', 'online_bin', 'online_direct_iso', 'online_direct_bin', 'online_debian')
             checking = scenario in ('check', 'split_ok', 'split_low', 'online_check')
             online = scenario.startswith('online')
             if online or scenario.startswith('iso'):
                 image_name = 'dm8_20261109_x86_CentOS7_64.iso'
+                if scenario == 'online_debian':
+                    (root / 'os-release').write_text('ID=debian\nVERSION_ID=13\n')
+                    image_name = 'dm8_20261109_x86_rh7_64.iso'
                 disk = root / image_name
                 disk.write_bytes(bytes(32769) + b'CD001')
                 env['TEST_FREE'] = str(20 * 1024**2)
                 if online:
                     cpus = [{'cpuId': '0', 'cpuName': 'X86', 'osInfos': [{'id': '105', 'name': 'CentOS7'}]}]
+                    if scenario == 'online_debian':
+                        cpus[0]['osInfos'][0]['name'] = 'rhel7'
                     group = {'dbVersionName': 'DM8', 'dbVersion': '32', 'dataSelectInfos': cpus}
                     (root / 'catalog').write_text(json.dumps({'result': {'dm8Data': [group]}}))
                     url = '/eco/adapter/DM8/202611/' + image_name.replace('.iso', '.zip')
@@ -228,7 +233,7 @@ class Installer(unittest.TestCase):
             for scenario in ('check', 'wrong_os', 'wrong_cpu', 'low_cpu', 'low_memory',
                              'low_disk', 'split_ok', 'split_low', 'media_failure', 'sql_failure', 'stuck', 'success', 'iso',
                              'iso_failure', 'online', 'online_check', 'online_bin', 'online_bad_hash',
-                             'online_unmatched', 'online_direct_bin', 'online_direct_iso', 'truncated_pipe'):
+                             'online_unmatched', 'online_direct_bin', 'online_direct_iso', 'online_debian', 'truncated_pipe'):
                 with self.subTest(shell=shell, scenario=scenario):
                     self.exercise(shell, scenario)
 
