@@ -1,5 +1,6 @@
 """Resolve the native DM8 installers offered by the official download page."""
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -17,6 +18,21 @@ def request(endpoint):
     if response.get("success") is not True:
         raise ValueError(f"Official API rejected {endpoint}: {response.get('message')}")
     return response["result"]
+
+
+def os_release_target(path, os_name):
+    # Use the package build tag, including service packs omitted by some UI labels.
+    match = re.search(r"_(rh|centos|ubuntu|kylin|uos|debian|openeuler)([0-9.]+)(?:_(sp[0-9]+))?_64\.(?:zip|iso)$",
+                      path, re.IGNORECASE)
+    if not match:
+        label = os_name.casefold().replace("统信 ", "").replace("麒麟", "kylin").replace(" ", "")
+        match = re.fullmatch(r"(rhel|centos|ubuntu|kylin|uos|debian|openeuler)([0-9.]+)(sp[0-9]+)?", label)
+        if not match:
+            return None
+    distro, version, sp = match.groups()
+    distro = distro.lower()
+    return dict(id="rhel" if distro == "rh" else distro, version_id=version,
+                service_pack=sp.lower() if sp else "")
 
 
 def packages():
@@ -46,6 +62,7 @@ def packages():
                     raise ValueError(f"Unexpected download path: {path}")
                 entries.append(dict(version=group["dbVersionName"], platform=group.get("type", ""),
                                     cpu=cpu["cpuName"].strip(), os=system["name"].strip(),
+                                    os_release=os_release_target(path, system["name"]),
                                     url="https://download.dameng.com" + path))
     if not entries:
         raise ValueError("Empty native DM8 catalog")

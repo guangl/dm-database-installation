@@ -74,11 +74,14 @@ major=${version%%.*}
 printf '检测平台：%s %s，内核 %s，CPU %s\n' "$os_id" "$version" "$(uname -r)" "$cpu"
 case $os_id in
   rhel|centos) platform="rh$major" ;;
+  arch)
+    [[ $cpu == x86_64 ]] || die "Arch 的 CentOS 兼容介质仅适用于 x86_64"
+    platform=arch ;;
   kylin) platform="kylin$major" ;;
   debian|ubuntu|uos|openeuler) platform="$os_id$version" ;;
   *) die "脚本尚无 $os_id $version 的介质匹配规则，已停止。" ;;
 esac
-[[ -n $version && $(getconf LONG_BIT) == 64 ]] || die "需要可识别的发行版本和 64 位用户空间"
+[[ ( -n $version || $os_id == arch ) && $(getconf LONG_BIT) == 64 ]] || die "需要可识别的发行版本和 64 位用户空间"
 case $cpu in
   x86_64|aarch64|loongarch64) ;;
   *) die "脚本尚无 $cpu 的 DM8 介质匹配规则" ;;
@@ -87,7 +90,7 @@ esac
 catalog=https://raw.githubusercontent.com/guangl/dm-database-installation/media-catalog/catalog.json
 fetch() { curl --fail --silent --show-error --proto '=https' --connect-timeout 15 --retry 2 "$@"; }
 resolve_download() {
-  local product model_text os_label snapshot
+  local product model_text os_label snapshot fallback_label=''
   case $cpu in
     x86_64) product=X86 ;;
     aarch64|loongarch64)
@@ -102,18 +105,19 @@ resolve_download() {
   case $os_id in
     debian)
       os_label=debian$version
-      if [[ $cpu == x86_64 ]]; then os_label=rhel7; fi ;;
+      if [[ $cpu == x86_64 ]]; then os_label=rhel7; fallback_label=CentOS7; fi ;;
+    arch) os_label=CentOS7; fallback_label=rhel7 ;;
     rhel) os_label=rhel$major ;;
     centos) os_label=CentOS$major ;;
     ubuntu) os_label=Ubuntu$major ;;
-    uos) os_label="统信 Uos$major" ;;
+    uos) os_label="uos$major" ;;
     kylin)
-      os_label=麒麟$major
+      os_label=kylin$major
       local release_text
       release_text="$os_info $(cat /etc/kylin-release 2>/dev/null || true)"
       local service_pack
       service_pack=$(printf '%s' "$release_text" | tr '[:lower:]' '[:upper:]' | grep -oE 'SP[0-9]+' | head -1) || service_pack=''
-      if [[ -n $service_pack ]]; then os_label="$os_label $service_pack"; fi ;;
+      if [[ -n $service_pack ]]; then os_label="$os_label$service_pack"; fi ;;
     *) os_label="$os_id$version" ;;
   esac
   if ! snapshot=$(fetch --retry 0 --max-time 10 "$catalog"); then
@@ -122,17 +126,31 @@ resolve_download() {
   fi
   printf '%s' "$snapshot" | python3 -c '
 import json, re, sys
-cpu, os_name = [x.casefold().strip() for x in sys.argv[1:]]
+cpu, os_name, fallback = [x.casefold().strip() for x in sys.argv[1:]]
 rows = json.load(sys.stdin)
-matches = [r["url"] for r in rows if r["version"] == "DM8"
-           and r["cpu"].casefold() == cpu and r["os"].casefold() == os_name]
+def target_label(row):
+    if "os_release" not in row:  # Snapshots published before normalized targets.
+        return row["os"].casefold().replace("统信 ", "").replace("麒麟", "kylin").replace(" ", "")
+    target = row["os_release"]
+    if target is None:
+        return None
+    return target["id"] + target["version_id"] + target["service_pack"]
+
+
+for label in (os_name, fallback):
+    if not label:
+        break
+    matches = [r["url"] for r in rows if r["version"] == "DM8"
+               and r["cpu"].casefold() == cpu and target_label(r) == label]
+    if matches:
+        break
 if len(matches) != 1:
     sys.exit("官方目录中没有唯一匹配项：%s / %s" % (cpu, os_name))
 url = matches[0]
 if not re.fullmatch(r"https://download[.]dameng[.]com/eco/adapter/DM8/[A-Za-z0-9._/-]+", url) or ".." in url:
     sys.exit("目录中含不可识别的下载地址")
 print(url)
-' "$product" "$os_label"
+' "$product" "$os_label" "$fallback_label"
 }
 
 media=''
@@ -177,10 +195,10 @@ else
   target=${target#*_}
   os_tag=${target%%_*}
   case "$os_id/$os_tag" in
-    debian/rh6|debian/rh7)
+    debian/rh6|debian/rh7|debian/centos7|arch/rh7|arch/centos7)
       if [[ $cpu == x86_64 ]]; then
         platform=$os_tag
-        printf 'Debian x86_64 使用达梦 REDHAT 系列介质：%s\n' "$os_tag"
+        printf '%s x86_64 使用兼容介质：%s\n' "$os_id" "$os_tag"
       fi ;;
     centos/centos"$major"|ubuntu/ubuntu"$major") platform=$os_tag ;;
   esac
