@@ -5,6 +5,7 @@
 
 set -euo pipefail
 set +x
+# 保留原始标准错误。安装输出重定向到日志后，report 仍可向终端显示进度。
 exec 3>&2
 install_log=''
 stage='预检'
@@ -73,6 +74,7 @@ validate_settings() {
   valid_port='^[1-9][0-9]{0,4}$'
   [[ $DB_NAME =~ $valid_name && $INSTANCE_NAME =~ $valid_name ]] || die "库名和实例名须以字母开头，只含字母、数字、下划线，最多 32 字符"
   [[ $PORT_NUM =~ $valid_port ]] && (( PORT_NUM <= 65535 )) || die "端口应为 1–65535"
+  # 建库时会把该值原样写入安装 XML。本脚本只接受 0（GB18030）和 1（UTF-8）。
   [[ $CHARSET == [01] ]] || die "CHARSET 仅支持 0（GB18030）或 1（UTF-8）"
   [[ $CASE_SENSITIVE == [YN] ]] || die "CASE_SENSITIVE 应为 Y 或 N"
 
@@ -334,6 +336,7 @@ resolve_directories() {
   export DM_INSTALL_TMPDIR
 }
 
+# --force 仅允许 CPU、可用内存和磁盘空间低于阈值；平台与介质仍须匹配。
 resource_shortfall() {
   (( force )) || die "$1"
   report "警告：$1，已按 --force 继续。"
@@ -373,6 +376,7 @@ check_space() {
   data_budget=$(disk_budget "$DM_DATA_DIR" "$((2048 + 2 * ${LOG_SIZE:-4096}))")
   # ZIP 下载前先预留压缩包；拿到目录后按实际解压大小再校验。
   temp_budget=$(disk_budget "$DM_INSTALL_TMPDIR" "$((2048 + $1))")
+  # 多个目录可能落在同一文件系统上，需要按设备合计用量，再与该设备的可用空间比较。
   if printf '%s\n' "$software_budget" "$data_budget" "$temp_budget" | awk '
     {dev=$1; need[dev]+=$3; if (!(dev in avail) || $2 < avail[dev]) avail[dev]=$2}
     END {for (d in need) {
@@ -483,12 +487,14 @@ rollback_install() {
       failed=1
     }
   fi
+  # 临时资源清理或服务注销失败时，保留后续文件和账户，供人工核查。
   if (( failed == 0 && root_started )); then
     rm -f -- "$svc_config" || failed=1
   fi
   if (( failed == 0 )); then
     for entry in "${owned_dirs[@]}"; do
       directory=${entry#* }
+      # 删除前核对规范路径、设备号和 inode，防止误删安装期间被替换的目录。
       if [[ $(realpath -e -- "$directory") != "$directory" ||
             $(stat -c '%d:%i' -- "$directory") != "${entry%% *}" ]]; then
         echo "目录标识已改变：$directory" >&2
@@ -678,6 +684,7 @@ make_parents() {
   [[ ! -d $directory ]] || return 0
   make_parents "$(dirname -- "$directory")"
   mkdir -- "$directory"
+  # 新目录放在队首，回退时先移除子目录，再用 rmdir 清理空的父目录。
   parent_dirs=("$directory" ${parent_dirs[@]+"${parent_dirs[@]}"})
 }
 
@@ -755,6 +762,7 @@ install_database() {
 start_services() {
   stage='注册和启动服务'
   report "正在注册并启动 $unit"
+  # 厂商脚本可能在注册服务后报错。提前记录执行阶段，回退时才能检查已创建的服务。
   root_started=1
   bash "$home/script/root/root_installer.sh"
   ini=$data/$DB_NAME/dm.ini
@@ -808,6 +816,7 @@ main() {
 
   open_install_log
   report '本脚本仅适用于开发环境，禁止用于生产环境。'
+  # 两种模式共用预检；实际安装才会在预检通过后获取锁、创建账户和目录。
   preflight "$@"
   if (( check_only )); then
     return 0

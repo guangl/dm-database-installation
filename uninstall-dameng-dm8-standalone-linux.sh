@@ -47,6 +47,7 @@ resolve_instance() {
 
 lock_for_uninstall() {
   (( EUID == 0 )) || die '执行卸载需要 root。'
+  # 与安装脚本共用同一把锁，避免安装和卸载同时修改服务或软件目录。
   exec 9>/run/lock/install-dm8.lock
   flock -n 9 || die '另一个安装或卸载进程正在运行。'
 }
@@ -75,8 +76,10 @@ inspect_unit() {
   local name=$1 state fragment start
 
   state=$(systemctl show -p LoadState "$name") || [[ $state == LoadState=not-found ]] || return 1
+  # 已注销的服务返回空路径，后续可以继续处理另一项服务。
   [[ $state != LoadState=not-found ]] || return 0
   [[ $state == LoadState=loaded ]] || die "无法核对服务状态：$name"
+  # 先核对服务程序属于本次安装，再核对单元文件路径；通过两项检查才允许删除该文件。
   start=$(systemctl show -p ExecStart "$name") || return 1
   [[ $start == *"{ path=$home/bin/${name%.service} ;"* ]] || die "服务启动路径与安装目录不符：$name"
   fragment=$(systemctl show -p FragmentPath "$name") || return 1
@@ -112,6 +115,7 @@ remove_services() {
 uninstall_software() {
   cd -- "$home"
   printf 'y\n' | runuser -u dmdba -- ./uninstall.sh -i
+  # 厂商卸载结束后，分别核实服务程序已移除、原实例配置仍在。
   [[ ! -e $home/bin/dmserver ]] || die '卸载程序结束，但 dmserver 仍然存在。请检查厂商卸载输出。'
   [[ -s $ini ]] || die "卸载后未找到原实例配置：$ini"
   printf '软件已卸载。实例配置：%s\n' "$ini"
