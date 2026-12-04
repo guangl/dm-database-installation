@@ -4,6 +4,11 @@
     "platform": "X86平台",
     "cpu": "X86",
     "os": "CentOS7",
+    "os_release": {
+      "id": "centos",
+      "version_id": "7",
+      "service_pack": ""
+    },
     "url": "https://download.dameng.com/eco/adapter/DM8/202611/dm8_20261109_x86_CentOS7_64.zip"
   },
   {
@@ -11,6 +16,11 @@
     "platform": "X86平台",
     "cpu": "X86",
     "os": "Ubuntu22",
+    "os_release": {
+      "id": "ubuntu",
+      "version_id": "22",
+      "service_pack": ""
+    },
     "url": "https://download.dameng.com/eco/adapter/DM8/202608/dm8_20260817_x86_Ubuntu22_64.zip"
   },
   {
@@ -18,6 +28,7 @@
     "platform": "X86平台",
     "cpu": "X86",
     "os": "Win_32",
+    "os_release": null,
     "url": "https://download.dameng.com/eco/adapter/DM8/202607/dm8_20260710_x86_win_32.zip"
   },
   {
@@ -25,6 +36,7 @@
     "platform": "X86平台",
     "cpu": "X86",
     "os": "Win_64",
+    "os_release": null,
     "url": "https://download.dameng.com/eco/adapter/DM8/202607/dm8_20260709_x86_win_64.zip"
   },
   {
@@ -32,6 +44,11 @@
     "platform": "X86平台",
     "cpu": "X86",
     "os": "rhel6",
+    "os_release": {
+      "id": "rhel",
+      "version_id": "6",
+      "service_pack": ""
+    },
     "url": "https://download.dameng.com/eco/adapter/DM8/202611/dm8_20261104_x86_rh6_64.zip"
   },
   {
@@ -39,6 +56,11 @@
     "platform": "X86平台",
     "cpu": "X86",
     "os": "rhel7",
+    "os_release": {
+      "id": "rhel",
+      "version_id": "7",
+      "service_pack": ""
+    },
     "url": "https://download.dameng.com/eco/adapter/DM8/202611/dm8_20261109_x86_rh7_64.zip"
   },
   {
@@ -46,6 +68,11 @@
     "platform": "X86平台",
     "cpu": "X86",
     "os": "麒麟10 SP3",
+    "os_release": {
+      "id": "kylin",
+      "version_id": "10",
+      "service_pack": "sp3"
+    },
     "url": "https://download.dameng.com/eco/adapter/DM8/202611/dm8_20261109_x86_kylin10_sp3_64.zip"
   },
   {
@@ -53,6 +80,7 @@
     "platform": "信创平台",
     "cpu": "海光",
     "os": "中科方德",
+    "os_release": null,
     "url": "https://download.dameng.com/eco/adapter/DM8/202611/dm8_20261104_HG_nfs_64.zip"
   },
   {
@@ -60,6 +88,11 @@
     "platform": "信创平台",
     "cpu": "海光",
     "os": "统信 Uos20",
+    "os_release": {
+      "id": "uos",
+      "version_id": "20",
+      "service_pack": ""
+    },
     "url": "https://download.dameng.com/eco/adapter/DM8/202611/dm8_20261109_HG_uos20_64.zip"
   },
   {
@@ -67,6 +100,11 @@
     "platform": "信创平台",
     "cpu": "海光",
     "os": "麒麟10",
+    "os_release": {
+      "id": "kylin",
+      "version_id": "10",
+      "service_pack": ""
+    },
     "url": "https://download.dameng.com/eco/adapter/DM8/202611/dm8_20261104_HG_kylin10_64.zip"
   },
   {
@@ -74,6 +112,11 @@
     "platform": "信创平台",
     "cpu": "申威3231",
     "os": "麒麟10",
+    "os_release": {
+      "id": "kylin",
+      "version_id": "10",
+      "service_pack": "sp1"
+    },
     "url": "https://download.dameng.com/eco/adapter/DM8/202607/dm8_20260713_sw3231_kylin10_sp1_64.zip"
   },
   {
@@ -81,6 +124,11 @@
     "platform": "信创平台",
     "cpu": "飞腾2000",
     "os": "麒麟10 SP1",
+    "os_release": {
+      "id": "kylin",
+      "version_id": "10",
+      "service_pack": "sp1"
+    },
     "url": "https://download.dameng.com/eco/adapter/DM8/202611/dm8_20261104_FTarm2000_kylin10_sp1_64.zip"
   },
   {
@@ -88,6 +136,11 @@
     "platform": "信创平台",
     "cpu": "鲲鹏920",
     "os": "统信 Uos20",
+    "os_release": {
+      "id": "uos",
+      "version_id": "20",
+      "service_pack": ""
+    },
     "url": "https://download.dameng.com/eco/adapter/DM8/202611/dm8_20261109_HWarm920_uos20_64.zip"
   },
   {
@@ -95,6 +148,11 @@
     "platform": "信创平台",
     "cpu": "鲲鹏920",
     "os": "麒麟10 SP1",
+    "os_release": {
+      "id": "kylin",
+      "version_id": "10",
+      "service_pack": "sp1"
+    },
     "url": "https://download.dameng.com/eco/adapter/DM8/202611/dm8_20261104_HWarm920_kylin10_sp1_64.zip"
   },
   {
@@ -102,6 +160,11 @@
     "platform": "信创平台",
     "cpu": "龙芯4000",
     "os": "麒麟10",
+    "os_release": {
+      "id": "kylin",
+      "version_id": "10",
+      "service_pack": ""
+    },
     "url": "https://download.dameng.com/eco/adapter/DM8/202611/dm8_20261110_loongson4000_kylin10_64.zip"
   },
   {
@@ -109,6 +172,11 @@
     "platform": "信创平台",
     "cpu": "龙芯5000",
     "os": "统信 Uos20",
+    "os_release": {
+      "id": "uos",
+      "version_id": "20",
+      "service_pack": ""
+    },
     "url": "https://download.dameng.com/eco/adapter/DM8/202611/dm8_20261109_loongarch5000_uos20_64.zip"
   },
   {
@@ -116,6 +184,11 @@
     "platform": "信创平台",
     "cpu": "龙芯5000",
     "os": "麒麟10",
+    "os_release": {
+      "id": "kylin",
+      "version_id": "10",
+      "service_pack": ""
+    },
     "url": "https://download.dameng.com/eco/adapter/DM8/202611/dm8_20261109_loongarch5000_kylin10_64.zip"
   }
 ]
