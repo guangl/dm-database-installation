@@ -27,6 +27,12 @@ sudo env DM_MEDIA_NAME=dm8_20240116_x86_rh7_64.iso \
   zsh install-dameng-dm8-standalone-linux.sh /opt/media/DMInstall.bin
 ```
 
+## 开发环境与生产环境
+
+本脚本部署单机数据库，用于内部开发和联调。服务可以随系统启动；主机发生故障时，业务连接会中断。达到安装所需的 CPU、内存和磁盘阈值，仅表明开发机具备安装条件。
+
+**禁止将本脚本用于生产部署，也禁止将该实例接入生产业务。** 生产环境应按实际负载规划容量，限制网络和账户访问，配置监控告警，并通过演练验证备份可恢复、故障可切换。安装成功后，脚本会在终端再次提醒。
+
 ### 兼容性检查
 
 按官方命名中的 CPU、系统版本、补丁标识和位数核对。当前脚本识别 RHEL/CentOS 的 rh 主版本、银河麒麟的 kylin 主版本，以及以 debian、ubuntu、uos、openeuler 加发行版版本号命名的介质。架构识别范围为 x86_64、aarch64 和 loongarch64。专用介质还须匹配可识别的 CPU 型号。无法识别的组合会在创建账户前退出。对于 ELF 入口还会核对实际二进制的架构；对于自解压脚本，平台判断依赖原始发行包名称。预检通过表示上述信息匹配，具体版本依赖仍由安装程序检查。[达梦官方介质命名说明](https://eco.dameng.com/document/dm/zh-cn/start/dm-version-acquisition.html)
@@ -69,3 +75,9 @@ systemctl status DmServiceDMSERVER.service
 | 安装临时目录 | 2048 MiB，默认 /tmp，可用 DM_INSTALL_TMPDIR 指定已存在的目录 |
 
 这些数值是本脚本为开发机选择的预算。同一文件系统上的三项需求相加，分盘部署分别计算；尚未创建的目录按最近的现有父目录检查。使用默认参数且全部位于同一文件系统时，本地安装需有 **17 GiB** 可用空间。在线安装还需临时容纳官方发行包和解出的载荷。[达梦硬件环境需求](https://eco.dameng.com/document/dm/zh-cn/pm/installation-introduction.html) · [达梦安装临时空间说明](https://eco.dameng.com/document/dm/zh-cn/faq/faq-dm-install.html)
+
+## 使用许可与第三方软件
+
+许可方为 guangl。脚本、测试和文档仅授权内部开发和联调使用，禁止生产使用及对外再分发。DM8 安装介质从达梦官方获取，其使用遵循达梦随产品提供的许可条款。[查看完整许可证](LICENSE)
+
+[仓库部署指南](docs/index.md) · [GitHub Pages 使用手册](https://guangl.github.io/dm-database-installation/)
