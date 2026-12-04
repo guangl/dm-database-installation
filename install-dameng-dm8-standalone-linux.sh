@@ -26,7 +26,17 @@ readonly EXTENT_SIZE=32              # 固定每簇 32 页
 LOG_SIZE=${LOG_SIZE:-}               # MB，留空采用安装介质默认值
 
 check_only=0
-if [[ ${1:-} == --check ]]; then check_only=1; shift; fi
+force=0
+while (( $# )); do
+  case $1 in
+    --check) check_only=1 ;;
+    --force) force=1 ;;
+    --) shift; break ;;
+    -*) die "未知选项：$1（支持 --check 和 --force）" ;;
+    *) break ;;
+  esac
+  shift
+done
 if (( ! check_only )) && (( EUID == 0 )) && [[ $(uname -s) == Linux ]]; then
   install_log=$(mktemp --suffix=.log "/var/log/dm8-install-$(date +%Y%m%d)-XXXXXXXX")
   printf '本次安装日志（含初始密码）：%s\n' "$install_log" >&2
@@ -35,7 +45,7 @@ if (( ! check_only )) && (( EUID == 0 )) && [[ $(uname -s) == Linux ]]; then
   printf '安装开始：%s\n' "$(date '+%Y-%m-%d %H:%M:%S %z')"
 fi
 report '本脚本仅适用于开发环境，禁止用于生产环境。'
-[[ $# -le 1 ]] || die "用法：$0 [--check] [DMInstall.bin 或 ISO 路径]"
+[[ $# -le 1 ]] || die "用法：$0 [--check] [--force] [DMInstall.bin 或 ISO 路径]"
 valid_name='^[A-Za-z][A-Za-z0-9_]{0,31}$'
 valid_port='^[1-9][0-9]{0,4}$'
 [[ $DB_NAME =~ $valid_name && $INSTANCE_NAME =~ $valid_name ]] || die "库名和实例名须以字母开头，只含字母、数字、下划线，最多 32 字符"
@@ -249,7 +259,11 @@ mem_kib=$(awk '$1 == "MemAvailable:" && $3 == "kB" {print $2}' /proc/meminfo)
 digits='^[0-9]+$'
 [[ $cores =~ $digits && $mem_kib =~ $digits ]] || die "无法读取有效 CPU 数或 MemAvailable"
 printf 'CPU 可用 %s 个逻辑处理器，要求 %s；可用内存 %s MiB，要求 %s MiB。\n' "$cores" "$min_cpu" "$((mem_kib / 1024))" "$min_memory"
-(( cores >= min_cpu && mem_kib >= min_memory * 1024 )) || die "CPU 或可用内存不足"
+resource_shortfall() {
+  (( force )) || die "$1"
+  report "警告：$1，已按 --force 继续。"
+}
+(( cores >= min_cpu && mem_kib >= min_memory * 1024 )) || resource_shortfall "CPU 或可用内存不足"
 
 disk_budget() {
   local dest=$1 required_mib=$2 probe dev free_kib
@@ -268,18 +282,23 @@ check_space() {
   data_budget=$(disk_budget "$DM_DATA_DIR" "$((2048 + 2 * ${LOG_SIZE:-4096}))")
   # ZIP 下载前先预留压缩包；拿到目录后按实际解压大小再校验。
   temp_budget=$(disk_budget "$DM_INSTALL_TMPDIR" "$((2048 + $1))")
-  printf '%s\n' "$software_budget" "$data_budget" "$temp_budget" | awk '
+  if printf '%s\n' "$software_budget" "$data_budget" "$temp_budget" | awk '
     {dev=$1; need[dev]+=$3; if (!(dev in avail) || $2 < avail[dev]) avail[dev]=$2}
     END {for (d in need) {
       printf "设备 %s：可用 %.0f MiB，合计需要 %.0f MiB。\n", d, int(avail[d]/1024), need[d]
       if (avail[d] < need[d]*1024) failed=1
-    } exit failed}
-  ' || die "磁盘可用空间不足"
+    } exit (failed ? 42 : 0)}
+  '; then
+    return 0
+  else
+    [[ $? == 42 ]] || die "无法汇总磁盘可用空间"
+    resource_shortfall "磁盘可用空间不足"
+  fi
 }
 check_space "$(((download_bytes + 1048575) / 1048576))"
 if (( check_only )); then exit 0; fi
 (( EUID == 0 )) || die "请以 root 执行安装"
-report "平台与资源预检通过：$os_id $version / $cpu"
+report "已完成平台与资源预检：$os_id $version / $cpu"
 xml_text() { printf '%s' "$1" | sed 's/\&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
 unit="DmService${INSTANCE_NAME}.service"
 exec 9>/run/lock/install-dm8.lock
