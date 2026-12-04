@@ -11,14 +11,14 @@ first_id: 获取脚本
 
 ## 获取脚本
 
-在目标 Linux 开发机的 Bash 或 Zsh 中运行：
+在目标 Linux 开发机的 Bash 或 Zsh 中执行一次安装命令即可。脚本先检查平台、介质和资源，再取得安装锁，核对目录、实例名、服务和端口。通过后自动安装，冲突则在创建账户和实例之前退出。
 
 ```bash
 set -o pipefail
 curl -fsSL https://raw.githubusercontent.com/guangl/dm-database-installation/main/install-dameng-dm8-standalone-linux.sh | sudo bash
 ```
 
-仅预检平台、资源和官方介质地址时，无需 root：
+只想查看预检结果时，可单独运行 `--check`：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/guangl/dm-database-installation/main/install-dameng-dm8-standalone-linux.sh | bash -s -- --check
@@ -76,10 +76,9 @@ sudo env DM_MEDIA_NAME=dm8_20240116_x86_rh7_64.iso \
 ```bash
 sudo env DM_INSTALL_DIR=/opt/dm8_v2 INSTANCE_NAME=APP02 PORT_NUM=5528 \
   bash install-dameng-dm8-standalone-linux.sh /mnt/second-version/DMInstall.bin
-sudo env INSTANCE_NAME=APP02 bash uninstall-dameng-dm8-standalone-linux.sh --check
 ```
 
-单独的 BIN 如无法识别发行包，请同时设置 `DM_MEDIA_NAME`。首个安装负责账户、共享配置和 DmAPService。后续实例需要首个安装的完整归属记录，各自使用独立的软件、数据、systemd 实例服务和凭据文件（如 `/root/dm8-initial-passwords-APP02`）。卸载时用 `INSTANCE_NAME` 选择附加实例；最后卸载提供共享服务的首个安装。
+单独的 BIN 如无法识别发行包，请同时设置 `DM_MEDIA_NAME`。附加实例各自使用独立的软件、数据、systemd 实例服务和凭据文件，例如 `/root/dm8-initial-passwords-APP02`。账户、共享配置和 `DmAPService` 由首个安装管理，请保留它的完整安装记录。
 
 ## 初始密码和回退
 
@@ -115,6 +114,26 @@ curl -fsSL https://raw.githubusercontent.com/guangl/dm-database-installation/mai
 | 安装临时目录 | 2048 MiB，默认 /tmp，可用 DM_INSTALL_TMPDIR 指定已存在的目录 |
 
 这些数值是本脚本为开发机选择的预算。同一文件系统上的三项需求相加，分盘部署分别计算；尚未创建的目录按最近的现有父目录检查。使用默认参数且全部位于同一文件系统时，本地安装需有 **17 GiB** 可用空间。在线安装还需临时容纳官方发行包和解出的载荷。[达梦硬件环境需求](https://eco.dameng.com/document/dm/zh-cn/pm/installation-introduction.html) · [达梦安装临时空间说明](https://eco.dameng.com/document/dm/zh-cn/faq/faq-dm-install.html)
+
+## 卸载单个实例或清空开发机
+
+**只删除附加实例**时，在仓库目录中指定它的 `INSTANCE_NAME`。例如，确认 APP02 的数据已有可恢复的备份后，执行：
+
+```bash
+sudo env INSTANCE_NAME=APP02 bash uninstall-dameng-dm8-standalone-linux.sh --yes
+```
+
+卸载器先核对安装记录、目录和服务归属，再停止 APP02，清理其软件、数据、服务及凭据。**数据目录中的表也会永久删除。** 其他独立实例可继续运行。只想预览目标时，用 `--check` 替换 `--yes`。
+
+**要清空整台开发机**，先按实例名逐个卸载附加实例，最后运行以下命令卸载首个安装及其拥有的共享资源：
+
+```bash
+sudo bash uninstall-dameng-dm8-standalone-linux.sh --yes
+```
+
+只有一个实例时，直接执行这条命令即可。还有附加实例时，脚本会在停服前退出并提示实例名。省略 `--yes` 时只预览。
+
+旧版安装缺少归属记录时，卸载器会在停服前退出。[查看旧版手动卸载说明](https://github.com/guangl/dm-database-installation/blob/main/README.md#卸载单个实例或清空开发机)
 
 ## 退出码与排查
 
