@@ -14,23 +14,22 @@ lang: zh-CN
 
 ## 获取脚本
 
-在目标 Linux 开发机上，用 curl 下载脚本并启动安装：
+在目标 Linux 开发机的 Bash 或 Zsh 中运行：
 
 ```bash
-curl -fL -o install-dameng-dm8-standalone-linux.sh \
-  https://raw.githubusercontent.com/guangl/dm-database-installation/main/install-dameng-dm8-standalone-linux.sh && \
-  sudo bash ./install-dameng-dm8-standalone-linux.sh
+set -o pipefail
+curl -fsSL https://raw.githubusercontent.com/guangl/dm-database-installation/main/install-dameng-dm8-standalone-linux.sh | sudo bash
 ```
 
-如果只想检查平台、资源和官方介质地址，下载脚本后执行：
+仅预检平台、资源和官方介质地址时，无需 root：
 
 ```bash
-bash install-dameng-dm8-standalone-linux.sh --check
+curl -fsSL https://raw.githubusercontent.com/guangl/dm-database-installation/main/install-dameng-dm8-standalone-linux.sh | bash -s -- --check
 ```
 
 在线模式需要 curl、Python 3 和到 eco.dameng.com、download.dameng.com 的 HTTPS 连接。脚本按官方目录实时匹配；找不到唯一适配版本会报错。官方 ZIP 会被解出唯一的 ISO 或 DMInstall.bin，有随包 SHA256 时会校验。下载使用 DM_INSTALL_TMPDIR，下载前按包大小检查空间，解包前按包中载荷的实际大小复查。[达梦开发版下载](https://eco.dameng.com/download/)
 
-**已有本地介质时**，可传 ISO 或 DMInstall.bin。ISO 会被只读挂载，安装结束或可处理的失败退出时自动卸载；已挂载的 BIN 可直接运行。两种形式均支持 Bash、Zsh 和 `--check`。
+**已有本地介质时**，在项目目录中可直接向脚本传入 ISO 或 DMInstall.bin。ISO 会被只读挂载，安装结束或可处理的失败退出时自动卸载；已挂载的 BIN 可直接运行。两种形式均支持 Bash、Zsh 和 `--check`。
 
 ```bash
 sudo zsh install-dameng-dm8-standalone-linux.sh /opt/media/dm8_20240116_x86_rh7_64.iso

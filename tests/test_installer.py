@@ -191,7 +191,13 @@ class Installer(unittest.TestCase):
                 args.append(str(media))
             if success:
                 env['SCENARIO'] = 'success'
-            p = subprocess.run(args, env=env, capture_output=True, timeout=10)
+            input_bytes = None
+            if scenario in ('online', 'online_check', 'truncated_pipe'):
+                args = [shell, '-s', '--', *args[2:]]
+                input_bytes = entry.read_bytes()
+                if scenario == 'truncated_pipe':
+                    input_bytes = input_bytes[:input_bytes.rindex(b'} </dev/null')]
+            p = subprocess.run(args, input=input_bytes, env=env, capture_output=True, timeout=10)
             self.assertEqual(p.returncode == 0, (success or scenario in ('check', 'split_ok', 'online_check')), p.stderr)
             notice = '【安装完成】本实例仅供开发和联调，禁止用于生产环境。'.encode()
             self.assertEqual(p.stderr.count(notice), int(success))
@@ -222,7 +228,7 @@ class Installer(unittest.TestCase):
             for scenario in ('check', 'wrong_os', 'wrong_cpu', 'low_cpu', 'low_memory',
                              'low_disk', 'split_ok', 'split_low', 'media_failure', 'sql_failure', 'stuck', 'success', 'iso',
                              'iso_failure', 'online', 'online_check', 'online_bin', 'online_bad_hash',
-                             'online_unmatched', 'online_direct_bin', 'online_direct_iso'):
+                             'online_unmatched', 'online_direct_bin', 'online_direct_iso', 'truncated_pipe'):
                 with self.subTest(shell=shell, scenario=scenario):
                     self.exercise(shell, scenario)
 

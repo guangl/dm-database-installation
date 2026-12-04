@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # 在使用 systemd 的全新 Linux 主机上部署一个 DM8 实例。
 # 本脚本仅适用于开发环境，禁止用于生产环境。
+# 整段解析完成后才执行，管道传输中断时不会开始安装。
+{
 set -euo pipefail
 set +x
 printf '%s\n' '本脚本仅适用于开发环境，禁止用于生产环境。' >&2
@@ -546,3 +548,4 @@ SQL
 done
 systemctl status --no-pager "$unit" >&2 || true
 die "60 秒内未确认服务就绪，请检查 journalctl -u $unit 和 $home/log"
+} </dev/null
