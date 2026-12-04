@@ -8,11 +8,11 @@ class UninstallerTest < Minitest::Test
   SCRIPT = File.read(File.expand_path('../uninstall-dameng-dm8-standalone-linux.sh', __dir__))
   HOST = <<~'SH'
     uname() { echo Linux; }
-    realpath() { "$REALPATH" "$@"; }
+    realpath() { command "$REALPATH" "$@"; }
     stat() {
-      if [[ $2 == '%u:%a' ]]; then echo 0:700; else "$STAT" "$@"; fi
+      if [[ $2 == '%u:%a' ]]; then echo 0:700; else command "$STAT" "$@"; fi
     }
-    rm() { "$RM" "$@"; }
+    rm() { command "$RM" "$@"; }
     getent() {
       case $1 in
         passwd) echo 'dmdba:x:123:123::/home/dmdba:/bin/bash';;
