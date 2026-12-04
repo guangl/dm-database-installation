@@ -87,6 +87,10 @@ systemctl status DmServiceDMSERVER.service
 
 这些数值是本脚本为开发机选择的预算。同一文件系统上的三项需求相加，分盘部署分别计算；尚未创建的目录按最近的现有父目录检查。使用默认参数且全部位于同一文件系统时，本地安装需有 **17 GiB** 可用空间。在线安装还需临时容纳官方发行包和解出的载荷。[达梦硬件环境需求](https://eco.dameng.com/document/dm/zh-cn/pm/installation-introduction.html) · [达梦安装临时空间说明](https://eco.dameng.com/document/dm/zh-cn/faq/faq-dm-install.html)
 
+## 退出码与排查
+
+`0` 表示当前模式成功，`1` 表示通用失败。安装阶段的 `129`、`130`、`143` 分别对应挂断、中断和终止信号；外部工具还可能返回自身的退出码。查看第一条具体报错，再核对回退结果。[退出码、Description 和排查示例](exit-codes.md)
+
 ## 使用许可与第三方软件
 
 许可方为 guangl。脚本、测试和文档仅授权内部开发和联调使用，禁止生产使用及对外再分发。DM8 安装介质从达梦官方获取，其使用遵循达梦随产品提供的许可条款。[查看完整许可证](https://github.com/guangl/dm-database-installation/blob/main/LICENSE)
