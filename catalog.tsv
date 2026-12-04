@@ -1,0 +1,14 @@
+X86	centos7	https://download.dameng.com/eco/adapter/DM8/202611/dm8_20261109_x86_CentOS7_64.zip
+X86	ubuntu22	https://download.dameng.com/eco/adapter/DM8/202608/dm8_20260817_x86_Ubuntu22_64.zip
+X86	rhel6	https://download.dameng.com/eco/adapter/DM8/202611/dm8_20261104_x86_rh6_64.zip
+X86	rhel7	https://download.dameng.com/eco/adapter/DM8/202611/dm8_20261109_x86_rh7_64.zip
+X86	kylin10sp3	https://download.dameng.com/eco/adapter/DM8/202611/dm8_20261109_x86_kylin10_sp3_64.zip
+海光	uos20	https://download.dameng.com/eco/adapter/DM8/202611/dm8_20261109_HG_uos20_64.zip
+海光	kylin10	https://download.dameng.com/eco/adapter/DM8/202611/dm8_20261104_HG_kylin10_64.zip
+申威3231	kylin10sp1	https://download.dameng.com/eco/adapter/DM8/202607/dm8_20260713_sw3231_kylin10_sp1_64.zip
+飞腾2000	kylin10sp1	https://download.dameng.com/eco/adapter/DM8/202611/dm8_20261104_FTarm2000_kylin10_sp1_64.zip
+鲲鹏920	uos20	https://download.dameng.com/eco/adapter/DM8/202611/dm8_20261109_HWarm920_uos20_64.zip
+鲲鹏920	kylin10sp1	https://download.dameng.com/eco/adapter/DM8/202611/dm8_20261104_HWarm920_kylin10_sp1_64.zip
+龙芯4000	kylin10	https://download.dameng.com/eco/adapter/DM8/202611/dm8_20261110_loongson4000_kylin10_64.zip
+龙芯5000	uos20	https://download.dameng.com/eco/adapter/DM8/202611/dm8_20261109_loongarch5000_uos20_64.zip
+龙芯5000	kylin10	https://download.dameng.com/eco/adapter/DM8/202611/dm8_20261109_loongarch5000_kylin10_64.zip
