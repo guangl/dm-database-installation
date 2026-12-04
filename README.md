@@ -17,7 +17,7 @@ curl -fsSL https://raw.githubusercontent.com/guangl/dm-database-installation/mai
 
 在线安装及预检读取 GitHub 上的安装包目录，需要 curl、Python 3 及到 GitHub 和 download.dameng.com 的 HTTPS 连接（目录优先从 raw.githubusercontent.com 读取，超时或访问失败时改从 api.github.com 读取同一份文件）。每次运行只查询 GitHub 快照，并向所选文件地址核对大小。本地介质模式跳过在线选包。
 
-GitHub Action 每天北京时间 **03:17** 同步达梦下载页当前列出的 DM8 原生安装包，覆盖各 CPU 和操作系统组合。目录保存版本、平台、CPU、系统及官方链接；供本脚本安装的条目限于匹配的 DM8 Linux 版本。全部解析成功后才发布，链接有变化时保留 Git 提交记录。可手动运行工作流刷新。[安装包目录 JSON](https://github.com/guangl/dm-database-installation/blob/media-catalog/catalog.json) · [同步记录](https://github.com/guangl/dm-database-installation/actions/workflows/media-catalog.yml)
+GitHub Action 每天北京时间 **03:17** 同步达梦下载页当前列出的 DM8 原生安装包，覆盖各 CPU 和操作系统组合。目录中的 `platform` 和 `os` 保留官网展示名。安装脚本根据 CPU 与 `os_release` 选包：其中 `id` 对应系统 ID，`version_id` 是介质针对的版本，`service_pack` 是补丁标识。Windows 和无法从包名或官网系统名确认 Linux 目标的条目为 `null`。脚本从主机的 `/etc/os-release` 读取 ID 和版本，再按下文的发行版规则匹配。供本脚本安装的条目限于匹配的 DM8 Linux 版本。全部解析成功后才发布，链接有变化时保留 Git 提交记录。可手动运行工作流刷新。[安装包目录 JSON](https://github.com/guangl/dm-database-installation/blob/media-catalog/catalog.json) · [同步记录](https://github.com/guangl/dm-database-installation/actions/workflows/media-catalog.yml)
 
 官方 ZIP 会被解出唯一的 ISO 或 DMInstall.bin，有随包 SHA256 时会校验。下载使用 DM_INSTALL_TMPDIR，下载前按包大小检查空间，解包前按包中载荷的实际大小复查。[达梦开发版下载](https://eco.dameng.com/download/)
 
@@ -44,7 +44,9 @@ sudo env DM_MEDIA_NAME=dm8_20240116_x86_rh7_64.iso \
 
 ### 兼容性检查
 
-**Debian x86_64** 在线安装会选择官网的 RHEL 7 开发版介质（文件名含 `x86_rh7_64`）。达梦官方 FAQ 说明 Debian 可使用 REDHAT 系列版本；这里的 RHEL 7 是脚本选取的构建版本。已在 Debian 13.8 x86_64 上实测 RH7 开发版介质：安装、建库和 systemd 服务启动成功。Debian 的其他 CPU 架构仍须匹配对应介质。[达梦产品 FAQ](https://eco.dameng.com/document/dm/zh-cn/faq/faq-dm-product#Debian%20用什么版本数据库？)
+**Debian x86_64** 在线安装优先选择官网的 RHEL 7 开发版介质（文件名含 `x86_rh7_64`）。达梦官方 FAQ 说明 Debian 可使用 REDHAT 系列版本；这里的 RHEL 7 是脚本选取的构建版本。已在 Debian 13.8 x86_64 上实测 RH7 开发版介质：安装、建库和 systemd 服务启动成功。目录缺少 RHEL 7 条目时自动选择 CentOS 7。Debian 的其他 CPU 架构仍须匹配对应介质。[达梦产品 FAQ](https://eco.dameng.com/document/dm/zh-cn/faq/faq-dm-product#Debian%20用什么版本数据库？)
+
+**Arch Linux x86_64** 使用同一条在线安装命令，优先选 CentOS 7，缺少该条目时选 RHEL 7。滚动发行版无需设置 `VERSION_ID`。Debian 和 Arch x86_64 也可直接传入这两种本地 ISO。Arch 属于开发环境兼容路径，目前已通过模拟安装，尚未验证真实 Arch 上的数据库启动。
 
 按官方命名中的 CPU、系统版本、补丁标识和位数核对。当前脚本识别 RHEL/CentOS 的 rh 主版本、银河麒麟的 kylin 主版本，以及以 debian、ubuntu、uos、openeuler 加发行版版本号命名的介质。架构识别范围为 x86_64、aarch64 和 loongarch64。专用介质还须匹配可识别的 CPU 型号。无法识别的组合会在创建账户前退出。对于 ELF 入口还会核对实际二进制的架构；对于自解压脚本，平台判断依赖原始发行包名称。预检通过表示上述信息匹配，具体版本依赖仍由安装程序检查。[达梦官方介质命名说明](https://eco.dameng.com/document/dm/zh-cn/start/dm-version-acquisition.html)
 

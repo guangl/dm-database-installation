@@ -160,13 +160,16 @@ class Installer(unittest.TestCase):
                 env['TEST_CORES'] = '1'
             if scenario in ('low_disk', 'force_resources'):
                 env['TEST_FREE'] = str(17 * 1024**2 - 1)
-            success = scenario in ('force_resources', 'success', 'iso', 'online', 'online_bin', 'online_direct_iso', 'online_direct_bin', 'online_debian')
+            success = scenario in ('force_resources', 'success', 'iso', 'online', 'online_bin', 'online_direct_iso', 'online_direct_bin', 'online_debian', 'online_arch', 'online_arch_rh7', 'online_debian_centos')
             checking = scenario in ('check', 'split_ok', 'split_low', 'online_check', 'online_api_check')
             online = scenario.startswith('online')
             if online or scenario.startswith('iso'):
                 image_name = 'dm8_20261109_x86_CentOS7_64.iso'
-                if scenario == 'online_debian':
+                if scenario.startswith('online_arch'):
+                    (root / 'os-release').write_text('ID=arch\n')
+                if scenario.startswith('online_debian'):
                     (root / 'os-release').write_text('ID=debian\nVERSION_ID=13\n')
+                if scenario in ('online_debian', 'online_arch_rh7'):
                     image_name = 'dm8_20261109_x86_rh7_64.iso'
                 disk = root / image_name
                 disk.write_bytes(bytes(32769) + b'CD001')
@@ -187,8 +190,12 @@ class Installer(unittest.TestCase):
                     if scenario == 'online_unmatched':
                         (root / 'os-release').write_text('ID=centos\nVERSION_ID=8\n')
                     row = dict(version='DM8', cpu='X86',
-                               os='rhel7' if scenario == 'online_debian' else 'CentOS7',
+                               os='rhel7' if '_rh7_' in image_name else 'CentOS7',
                                url='https://download.dameng.com' + url)
+                    if scenario in ('online_arch', 'online_debian'):
+                        target = 'rhel' if '_rh7_' in image_name else 'centos'
+                        row.update(os='展示名', platform='展示分组',
+                                   os_release=dict(id=target, version_id='7', service_pack=''))
                     (root / 'catalog').write_text(json.dumps([row]))
                 else:
                     media = disk
@@ -255,7 +262,7 @@ class Installer(unittest.TestCase):
             for scenario in ('force_resources', 'force_wrong_os', 'check', 'wrong_os', 'wrong_cpu', 'low_cpu', 'low_memory',
                              'low_disk', 'split_ok', 'split_low', 'media_failure', 'sql_failure', 'stuck', 'success', 'iso',
                              'iso_failure', 'online', 'online_check', 'online_bin', 'online_bad_hash',
-                             'online_unmatched', 'online_api_check', 'online_direct_bin', 'online_direct_iso', 'online_debian', 'truncated_pipe'):
+                             'online_unmatched', 'online_api_check', 'online_direct_bin', 'online_direct_iso', 'online_debian', 'online_arch', 'online_arch_rh7', 'online_debian_centos', 'truncated_pipe'):
                 with self.subTest(shell=shell, scenario=scenario):
                     self.exercise(shell, scenario)
 
