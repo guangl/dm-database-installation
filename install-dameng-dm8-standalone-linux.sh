@@ -18,7 +18,7 @@ DM_DATA_DIR=${DM_DATA_DIR:-}          # 留空使用软件目录下的 data
 DB_NAME=${DB_NAME:-DAMENG}
 INSTANCE_NAME=${INSTANCE_NAME:-DMSERVER}
 PORT_NUM=${PORT_NUM:-5236}
-CHARSET=${CHARSET:-1}                # 0 GB18030，1 UTF-8，2 EUC-KR
+CHARSET=${CHARSET:-1}                # 0 GB18030，1 UTF-8
 CASE_SENSITIVE=${CASE_SENSITIVE:-Y}  # Y 或 N
 readonly PAGE_SIZE=32                # 固定 32 KB
 readonly EXTENT_SIZE=32              # 固定每簇 32 页
@@ -73,7 +73,7 @@ validate_settings() {
   valid_port='^[1-9][0-9]{0,4}$'
   [[ $DB_NAME =~ $valid_name && $INSTANCE_NAME =~ $valid_name ]] || die "库名和实例名须以字母开头，只含字母、数字、下划线，最多 32 字符"
   [[ $PORT_NUM =~ $valid_port ]] && (( PORT_NUM <= 65535 )) || die "端口应为 1–65535"
-  [[ $CHARSET == [012] ]] || die "CHARSET 应为 0、1 或 2"
+  [[ $CHARSET == [01] ]] || die "CHARSET 仅支持 0（GB18030）或 1（UTF-8）"
   [[ $CASE_SENSITIVE == [YN] ]] || die "CASE_SENSITIVE 应为 Y 或 N"
 
   log_element=''

@@ -33,10 +33,10 @@ class InstallerTest < Minitest::Test
     '/var/mail/dmdba' => 'mailbox', '/var/spool/mail/dmdba' => 'spool',
     '/etc/kylin-release' => 'kylin-release'
   }.freeze
-  SUCCESS = %w[force_resources success iso online online_bin online_direct_iso online_direct_bin
+  SUCCESS = %w[force_resources success charset_gb18030 iso online online_bin online_direct_iso online_direct_bin
                online_debian online_arch online_arch_rh7 online_debian_centos online_no_hash].freeze
   CHECKS = %w[check split_ok split_low online_check online_api_check].freeze
-  FAILURES = %w[force_wrong_os wrong_os wrong_cpu low_cpu low_memory low_disk media_failure
+  FAILURES = %w[force_wrong_os invalid_charset wrong_os wrong_cpu low_cpu low_memory low_disk media_failure
                 sql_failure stuck iso_failure online_bad_hash online_bad_helper online_two_payloads online_unmatched truncated_pipe].freeze
 
   def environment
@@ -51,6 +51,8 @@ class InstallerTest < Minitest::Test
       'TEST_CORES' => %w[low_cpu force_resources].include?(@scenario) ? '1' : '2',
       'TEST_FREE' => (17 * 1024**2 - (%w[low_disk force_resources].include?(@scenario) ? 1 : 0)).to_s
     }
+    env['CHARSET'] = '0' if @scenario == 'charset_gb18030'
+    env['CHARSET'] = '2' if @scenario == 'invalid_charset'
     %w[od stat rm realpath mktemp].each do |tool|
       env["GNU_#{tool.upcase}"] = ["g#{tool}", tool].flat_map do |name|
         ENV.fetch('PATH').split(':').map { |dir| File.join(dir, name) }
@@ -100,6 +102,7 @@ class InstallerTest < Minitest::Test
 
   def verify_result(status, stdout, stderr)
     assert_equal @success || (@checking && @scenario != 'split_low'), status.success?, stderr
+    assert_includes stderr, 'CHARSET 仅支持 0（GB18030）或 1（UTF-8）' if @scenario == 'invalid_charset'
     assert_equal 2, stderr.scan('已按 --force 继续').size if @scenario == 'force_resources'
     assert_equal @success ? 1 : 0, stderr.scan('【安装完成】本实例仅供开发和联调，禁止用于生产环境。').size
     assert stderr.rstrip.end_with?('验证备份恢复及故障切换方案。') if @success
@@ -124,6 +127,7 @@ class InstallerTest < Minitest::Test
       assert_equal 0600, File.stat('passwords').mode & 0777
       params = REXML::Document.new(File.read('observed.xml')).root.elements['DB_PARAMS']
       assert_equal File.join(@home, 'data'), params.elements['PATH'].text
+      assert_equal(@scenario == 'charset_gb18030' ? '0' : '1', params.elements['CHARSET'].text)
       %w[PAGE_SIZE EXTENT_SIZE].each { |key| assert_equal '32', params.elements[key].text }
       refute_equal params.elements['SYSDBA_PWD'].text, params.elements['SYSAUDITOR_PWD'].text
     else
