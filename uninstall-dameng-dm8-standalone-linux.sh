@@ -27,7 +27,23 @@ parse_args() {
 }
 
 read_record() {
-  record=/var/lib/dm8-standalone-install
+  registry=/var/lib/dm8-standalone-install
+  record=$registry
+  secondary=0
+  if [[ -n ${INSTANCE_NAME:-} ]]; then
+    [[ $INSTANCE_NAME =~ ^[A-Za-z][A-Za-z0-9_]{0,31}$ ]] || die '实例名无效'
+    if [[ -d $registry/$INSTANCE_NAME.install ]]; then
+      record=$registry/$INSTANCE_NAME.install
+      secondary=1
+    fi
+  fi
+  if (( ! secondary )); then
+    local child
+    if [[ -n ${ZSH_VERSION:-} ]]; then setopt localoptions nonomatch; fi
+    for child in "$registry"/*.install; do
+      [[ ! -e $child ]] || die "请先卸载依赖共享服务的实例：${child##*/}"
+    done
+  fi
   [[ -d $record && ! -L $record && $(stat -c '%u:%a' "$record") == 0:700 ]] ||
     die '缺少可信的安装记录。旧版安装请按 README 核对后手动卸载。'
   [[ -f $record/complete ]] || die "安装记录不完整：$record"
@@ -69,13 +85,21 @@ check_account() {
 }
 
 check_shared_services() {
-  local installed loaded other
+  local installed loaded other service start
 
   # DmAPService 和软件由本机各实例共享。检查已安装及仅加载的服务。
   installed=$(systemctl list-unit-files --no-legend --no-pager 'Dm*.service')
   loaded=$(systemctl list-units --all --plain --no-legend --no-pager 'Dm*.service')
   other=$(printf '%s\n' "$installed" "$loaded" | awk -v unit="$unit" '$1 ~ /^Dm.*\.service$/ && $1 != unit && $1 != "DmAPService.service" {print $1}')
-  [[ -z $other ]] || die "检测到其他达梦服务，请核对共享安装：$other"
+  if (( ! secondary )); then
+    [[ -z $other ]] || die "检测到其他达梦服务，请核对共享安装：$other"
+    return
+  fi
+  while IFS= read -r service; do
+    [[ -n $service ]] || continue
+    start=$(systemctl show -p ExecStart "$service") || die "无法核对服务：$service"
+    [[ $start != *"$home/"* && $start != *"$data/"* ]] || die "其他服务依赖此安装：$service"
+  done <<< "$other"
 }
 
 inspect_unit() {
@@ -99,7 +123,8 @@ inspect_unit() {
 
 preview_services() {
   server_file=$(inspect_unit "$unit") || die "无法检查 $unit"
-  ap_file=$(inspect_unit DmAPService.service) || die '无法检查 DmAPService'
+  ap_file=''
+  if (( ! secondary )); then ap_file=$(inspect_unit DmAPService.service) || die '无法检查 DmAPService'; fi
   printf '实例配置：%s\n软件目录：%s\n将注销的服务：%s %s\n' "$data/$db/dm.ini" "$home" "${server_file:-（实例服务已注销）}" "${ap_file:-（辅助服务已注销）}"
 }
 

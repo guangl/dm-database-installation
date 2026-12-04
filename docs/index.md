@@ -11,14 +11,14 @@ first_id: 获取脚本
 
 ## 获取脚本
 
-在目标 Linux 开发机的 Bash 或 Zsh 中运行：
+在目标 Linux 开发机的 Bash 或 Zsh 中执行一次安装命令即可。脚本先检查平台、介质和资源，再取得安装锁，核对目录、实例名、服务和端口。通过后自动安装，冲突则在创建账户和实例之前退出。
 
 ```bash
 set -o pipefail
 curl -fsSL https://raw.githubusercontent.com/guangl/dm-database-installation/main/install-dameng-dm8-standalone-linux.sh | sudo bash
 ```
 
-仅预检平台、资源和官方介质地址时，无需 root：
+只想查看预检结果时，可单独运行 `--check`：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/guangl/dm-database-installation/main/install-dameng-dm8-standalone-linux.sh | bash -s -- --check
@@ -69,6 +69,17 @@ sudo env DM_MEDIA_NAME=dm8_20240116_x86_rh7_64.iso \
 
 首次安装自动创建 dinstall 组和 dmdba 用户。若账户已存在，脚本检查其主组并使用账户登记的主目录。默认实例配置为 dmdba 主目录下的 dmdbms/data/DAMENG/dm.ini。安装成功后服务随系统启动。
 
+## 同机安装多个实例或版本
+
+每次安装使用一个全新的软件目录和实例数据目录，已存在的目录（包括空目录）会导致安装退出。省略 `DM_DATA_DIR` 时使用 `$DM_INSTALL_DIR/data`。同机实例须使用不同的实例名、端口和互不重叠的安装布局；不同版本可分别传入对应版本的本地介质。
+
+```bash
+sudo env DM_INSTALL_DIR=/opt/dm8_v2 INSTANCE_NAME=APP02 PORT_NUM=5528 \
+  bash install-dameng-dm8-standalone-linux.sh /mnt/second-version/DMInstall.bin
+```
+
+单独的 BIN 如无法识别发行包，请同时设置 `DM_MEDIA_NAME`。附加实例各自使用独立的软件、数据、systemd 实例服务和凭据文件，例如 `/root/dm8-initial-passwords-APP02`。账户、共享配置和 `DmAPService` 由首个安装管理，请保留它的完整安装记录。
+
 ## 初始密码和回退
 
 每次以 root 实际安装都会生成独立日志 `/var/log/dm8-install-YYYYMMDD-XXXXXXXX.log`，终端会打印确切路径。实际安装时，终端只显示关键阶段、结果和故障提示。完整预检、安装程序和回退输出写入日志；服务就绪并完成初始密码设置后，还会写入 `SYSDBA=...` 和 `SYSAUDITOR=...` 两行明文初始密码。日志由 root 持有，权限为 `0600`，改密后仍保留安装时的值。排障时请只分享已脱敏的片段。`--check` 仅向终端输出。
@@ -80,9 +91,11 @@ sudo cat /root/dm8-initial-passwords
 systemctl status DmServiceDMSERVER.service
 ```
 
-命令失败或收到 HUP、INT、TERM 时，脚本尝试先注销本次注册的服务，再清理本次创建的目录、账户、组和凭据。已有安装或服务会在预检或写入前被拒绝。若服务无法注销或目录标识改变，脚本保留相关资源并报告错误。断电及 SIGKILL 不能触发退出回退。
+命令失败或收到 HUP、INT、TERM 时，脚本尝试先注销本次注册的服务，再清理本次创建的目录、账户、组和凭据。同名实例、冲突端口或已存在的目标路径会在预检时报告。若服务无法注销或目录标识改变，脚本保留相关资源并报告错误。断电及 SIGKILL 不能触发退出回退。
 
 ## 开发机资源预检
+
+`--check` 还会检查安装记录、达梦系统配置、同名服务和 TCP 监听端口。普通用户无法核对的项目会显示“未检查”，可用 root 身份重新预检。正式安装会在取得安装锁后复查冲突。
 
 安装和 `--check` 均在写入前检查资源，并输出实测值和所需值。开发机 CPU 核数、可用内存或磁盘预算低于门槛时，可用 `--force` 将这些不足降为警告并继续安装。平台与介质匹配、已有实例保护以及失败回退仍然生效。实际空间耗尽或数据库启动失败仍会导致安装失败。
 
@@ -101,6 +114,26 @@ curl -fsSL https://raw.githubusercontent.com/guangl/dm-database-installation/mai
 | 安装临时目录 | 2048 MiB，默认 /tmp，可用 DM_INSTALL_TMPDIR 指定已存在的目录 |
 
 这些数值是本脚本为开发机选择的预算。同一文件系统上的三项需求相加，分盘部署分别计算；尚未创建的目录按最近的现有父目录检查。使用默认参数且全部位于同一文件系统时，本地安装需有 **17 GiB** 可用空间。在线安装还需临时容纳官方发行包和解出的载荷。[达梦硬件环境需求](https://eco.dameng.com/document/dm/zh-cn/pm/installation-introduction.html) · [达梦安装临时空间说明](https://eco.dameng.com/document/dm/zh-cn/faq/faq-dm-install.html)
+
+## 卸载单个实例或清空开发机
+
+**只删除附加实例**时，在仓库目录中指定它的 `INSTANCE_NAME`。例如，确认 APP02 的数据已有可恢复的备份后，执行：
+
+```bash
+sudo env INSTANCE_NAME=APP02 bash uninstall-dameng-dm8-standalone-linux.sh --yes
+```
+
+卸载器先核对安装记录、目录和服务归属，再停止 APP02，清理其软件、数据、服务及凭据。**数据目录中的表也会永久删除。** 其他独立实例可继续运行。只想预览目标时，用 `--check` 替换 `--yes`。
+
+**要清空整台开发机**，先按实例名逐个卸载附加实例，最后运行以下命令卸载首个安装及其拥有的共享资源：
+
+```bash
+sudo bash uninstall-dameng-dm8-standalone-linux.sh --yes
+```
+
+只有一个实例时，直接执行这条命令即可。还有附加实例时，脚本会在停服前退出并提示实例名。省略 `--yes` 时只预览。
+
+旧版安装缺少归属记录时，卸载器会在停服前退出。[查看旧版手动卸载说明](https://github.com/guangl/dm-database-installation/blob/main/README.md#卸载单个实例或清空开发机)
 
 ## 退出码与排查
 

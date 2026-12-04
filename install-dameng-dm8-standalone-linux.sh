@@ -75,16 +75,14 @@ validate_settings() {
   valid_port='^[1-9][0-9]{0,4}$'
   [[ $DB_NAME =~ $valid_name && $INSTANCE_NAME =~ $valid_name ]] || die "库名和实例名须以字母开头，只含字母、数字、下划线，最多 32 字符"
   [[ $PORT_NUM =~ $valid_port ]] && (( PORT_NUM <= 65535 )) || die "端口应为 1–65535"
-  # 建库时会把该值原样写入安装 XML。本脚本只接受 0（GB18030）和 1（UTF-8）。
+  # 建库时会把该值写入 dminit 控制文件。本脚本只接受 0（GB18030）和 1（UTF-8）。
   [[ $CHARSET == [01] ]] || die "CHARSET 仅支持 0（GB18030）或 1（UTF-8）"
   [[ $AUTO_ADJ_PARA == [01] ]] || die "AUTO_ADJ_PARA 应为 0 或 1"
   [[ $CASE_SENSITIVE == [YN] ]] || die "CASE_SENSITIVE 应为 Y 或 N"
 
-  log_element=''
   if [[ -n $LOG_SIZE ]]; then
     valid_log='^[1-9][0-9]{2,3}$'
     [[ $LOG_SIZE =~ $valid_log ]] && (( LOG_SIZE >= 256 && LOG_SIZE <= 8192 )) || die "LOG_SIZE 应为 256–8192 MB"
-    log_element="<LOG_SIZE>$LOG_SIZE</LOG_SIZE>"
   fi
 }
 
@@ -417,23 +415,94 @@ unit_state() {
   printf '%s' "${value#LoadState=}"
 }
 
+incomplete_check() {
+  if (( check_only && EUID != 0 )); then
+    report "未检查：$1，请以 root 身份运行 --check 复核。"
+  else
+    die "无法检查：$1"
+  fi
+}
+
+check_target_paths() {
+  local target canonical ancestor
+  for target in "$DM_INSTALL_DIR" "$DM_DATA_DIR"; do
+    [[ $target == /* && $target != *$'\n'* && $target != *$'\r'* && $target != *'#'* ]] || die "安装路径须为不含换行或 # 的绝对路径：$target"
+    canonical=$(realpath -m -- "$target") || die "无法解析路径：$target"
+    ancestor=$target
+    while [[ $ancestor != / && ! -e $ancestor && ! -L $ancestor ]]; do ancestor=$(dirname -- "$ancestor"); done
+    [[ ! -L $target && ! -e $canonical ]] || die "路径已存在：$target"
+    [[ -d $ancestor && -x $ancestor ]] || incomplete_check "目标路径 $target"
+  done
+  home=$(realpath -m -- "$DM_INSTALL_DIR")
+  data=$(realpath -m -- "$DM_DATA_DIR")
+  [[ $home != "$data" && $home != "$data/"* ]] || die "软件目录不能等于实例目录或位于实例目录内"
+}
+
+check_neighbor() {
+  local saved=$1 name dbname software storage target existing port
+  [[ ! -L $saved && -f $saved/complete && ! -e $saved/removing ]] || die "安装记录不完整：$saved"
+  (cd -- "$saved" && sha256sum --check --status complete) || die "安装记录校验失败：$saved"
+  {
+    IFS= read -r -d '' name && IFS= read -r -d '' dbname &&
+    IFS= read -r -d '' software && IFS= read -r -d '' storage
+  } < "$saved/layout" || die "无法读取安装记录：$saved"
+  [[ $INSTANCE_NAME != "$name" ]] || die "实例名已存在：$name"
+  for target in "$home" "$data"; do
+    for existing in "$software" "$storage"; do
+      [[ $target != "$existing" && $target != "$existing/"* && $existing != "$target/"* ]] ||
+        die "目标目录与已有实例重叠：$target"
+    done
+  done
+  port=$(awk -F= 'toupper($1) ~ /^[[:space:]]*PORT_NUM[[:space:]]*$/ {print $2+0; exit}' "$storage/$dbname/dm.ini") || die "无法读取已有实例配置：$name"
+  [[ $port != "$PORT_NUM" ]] || die "TCP $PORT_NUM 已分配给 $name"
+}
+
 check_install_target() {
-  local check_unit listeners
+  local check_unit listeners state
 
   unit="DmService${INSTANCE_NAME}.service"
-  exec 9</run/lock
-  flock -n 9 || die "另一个安装进程正在运行"
-  record=/var/lib/dm8-standalone-install
-  [[ ! -e $record && ! -L $record ]] || die "已有安装记录：$record"
+  registry=/var/lib/dm8-standalone-install
+  record=$registry
+  secondary=0
   credentials=/root/dm8-initial-passwords
+  svc_config=/etc/dm_svc.conf
+  check_target_paths
+  if [[ -d $registry && ! -L $registry && ! -x $registry ]]; then
+    incomplete_check "安装记录 $registry"
+  elif [[ -e $registry || -L $registry ]]; then
+    [[ ! -L $registry && -f $registry/complete && ! -e $registry/removing ]] || die "已有安装记录不完整或正在卸载：$registry"
+    secondary=1
+    record=$registry/$INSTANCE_NAME.install
+    credentials=$credentials-$INSTANCE_NAME
+    local saved
+    if [[ -n ${ZSH_VERSION:-} ]]; then setopt localoptions nonomatch; fi
+    for saved in "$registry" "$registry"/*.install; do
+      [[ -e $saved || -L $saved ]] || continue
+      check_neighbor "$saved"
+    done
+  fi
 
   for check_unit in "$unit" DmAPService.service; do
-    [[ $(unit_state "$check_unit") == not-found ]] || die "服务已存在或无法检查：$check_unit"
+    if state=$(unit_state "$check_unit"); then
+      if (( secondary )) && [[ $check_unit == DmAPService.service ]]; then
+        [[ $state == loaded ]] || die "共享服务状态异常：$check_unit"
+      elif [[ $check_unit != DmAPService.service || ! -d $registry || -x $registry ]]; then
+        [[ $state == not-found ]] || die "服务已存在：$check_unit"
+      fi
+    else
+      incomplete_check "服务 $check_unit"
+    fi
   done
-  svc_config=/etc/dm_svc.conf
-  [[ ! -e $svc_config && ! -L $svc_config ]] || die "检测到已有达梦系统配置：$svc_config"
-  listeners=$(ss -H -ltn "sport = :$PORT_NUM")
-  [[ -z $listeners ]] || die "TCP $PORT_NUM 已被占用"
+  if (( secondary )); then
+    [[ -f $svc_config && ! -L $svc_config ]] || die "缺少共享达梦配置：$svc_config"
+  elif [[ ! -d $registry || -x $registry ]]; then
+    [[ ! -e $svc_config && ! -L $svc_config ]] || die "检测到已有达梦系统配置：$svc_config"
+  fi
+  if listeners=$(ss -H -ltn "sport = :$PORT_NUM"); then
+    [[ -z $listeners ]] || die "TCP $PORT_NUM 已被占用"
+  else
+    incomplete_check "TCP $PORT_NUM 监听状态"
+  fi
 }
 
 generate_password() {
@@ -736,6 +805,7 @@ begin_record() {
   local candidate parent
   mkdir -m 0700 -- "$record"
   made_record=1
+  if (( secondary )); then return 0; fi
   for candidate in /tmp/hsperfdata_dmdba /var/mail/dmdba /var/spool/mail/dmdba; do
     parent=$(realpath -e -- "$(dirname -- "$candidate")") || continue
     candidate=$parent/${candidate##*/}
@@ -791,7 +861,7 @@ complete_record() {
   fi
   record_object file "$credentials"
   record_object file "$install_log"
-  if [[ -e $svc_config ]]; then record_object file "$svc_config"; fi
+  if (( ! secondary )) && [[ -e $svc_config ]]; then record_object file "$svc_config"; fi
   if [[ -f $record/restore-profile ]]; then
     record_object account-home "$planned_home"
     if [[ -f $planned_home/.bash_profile ]]; then
@@ -816,21 +886,7 @@ write_install_config() {
   <TIME_ZONE>+08:00</TIME_ZONE>
   <INSTALL_TYPE>0</INSTALL_TYPE>
   <INSTALL_PATH>$(xml_text "$home")</INSTALL_PATH>
-  <INIT_DB>Y</INIT_DB>
-  <DB_PARAMS>
-    <PATH>$(xml_text "$data")</PATH>
-    <DB_NAME>$DB_NAME</DB_NAME>
-    <INSTANCE_NAME>$INSTANCE_NAME</INSTANCE_NAME>
-    <PORT_NUM>$PORT_NUM</PORT_NUM>
-    <CHARSET>$CHARSET</CHARSET>
-    <AUTO_ADJ_PARA>$AUTO_ADJ_PARA</AUTO_ADJ_PARA>
-    <CASE_SENSITIVE>$CASE_SENSITIVE</CASE_SENSITIVE>
-    <PAGE_SIZE>$PAGE_SIZE</PAGE_SIZE>
-    <EXTENT_SIZE>$EXTENT_SIZE</EXTENT_SIZE>
-    $log_element
-    <SYSDBA_PWD>$dba</SYSDBA_PWD>
-    <SYSAUDITOR_PWD>$auditor</SYSAUDITOR_PWD>
-  </DB_PARAMS>
+  <INIT_DB>N</INIT_DB>
   <CREATE_DB_SERVICE>N</CREATE_DB_SERVICE>
   <STARTUP_DB_SERVICE>N</STARTUP_DB_SERVICE>
 </DATABASE>
@@ -842,14 +898,43 @@ install_database() {
   stage='安装软件并初始化数据库'
   report "${stage}：$DB_NAME"
   runuser -u dmdba -- "$media" -q "$config"
+  # 建库参数由 dminit 读取。部分介质会忽略安装 XML 中的 AUTO_ADJ_PARA。
+  rm -f -- "$config"
+  config=$(mktemp /run/dm8-install.XXXXXXXX)
+  cat > "$config" <<CTL
+DB_NAME=$DB_NAME
+SYSTEM_PATH=$data
+PAGE_SIZE=$PAGE_SIZE
+EXTENT_SIZE=$EXTENT_SIZE
+CHARSET=$CHARSET
+CASE_SENSITIVE=$CASE_SENSITIVE
+AUTO_ADJ_PARA=$AUTO_ADJ_PARA
+${LOG_SIZE:+LOG_SIZE=$LOG_SIZE}
+SYSDBA_PWD=$dba
+SYSAUDITOR_PWD=$auditor
+[$INSTANCE_NAME]
+PORT_NUM=$PORT_NUM
+CTL
+  chown dmdba "$config"
+  runuser -u dmdba -- env LD_LIBRARY_PATH="$home/bin" "$home/bin/dminit" "CONTROL=$config"
+  if (( secondary )); then
+    # 厂商安装器会修改共享账户的环境，附加实例安装后立即恢复。
+    runuser -u dmdba -- rm -f -- "$planned_home/.bash_profile"
+    if [[ -f $record/profile.tar ]]; then
+      runuser -u dmdba -- tar -C "$planned_home" -xpf - < "$record/profile.tar"
+    fi
+    rm -- "$record/restore-profile"
+  fi
 }
 
 start_services() {
   stage='注册和启动服务'
   report "正在注册并启动 $unit"
   # 厂商脚本可能在注册服务后报错。提前记录执行阶段，回退时才能检查已创建的服务。
-  root_started=1
-  bash "$home/script/root/root_installer.sh"
+  if (( ! secondary )); then
+    root_started=1
+    bash "$home/script/root/root_installer.sh"
+  fi
   ini=$data/$DB_NAME/dm.ini
   [[ -s $ini ]] || die "未生成实例配置：$ini"
   registration_started=1
@@ -904,11 +989,14 @@ main() {
   # 两种模式共用预检；实际安装才会在预检通过后获取锁、创建账户和目录。
   preflight "$@"
   if (( check_only )); then
+    check_install_target
     return 0
   fi
   (( EUID == 0 )) || die "请以 root 执行安装"
   report "已完成平台与资源预检：$os_id $version / $cpu"
 
+  exec 9</run/lock
+  flock -n 9 || die "另一个安装进程正在运行"
   check_install_target
   begin_install
   prepare_media

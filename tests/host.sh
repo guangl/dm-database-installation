@@ -32,7 +32,7 @@ uname() {
 }
 nproc() { echo "$TEST_CORES"; }
 findmnt() { echo /dev/simulated; }
-ss() { :; }
+ss() { if [[ $SCENARIO == check_busy ]]; then echo LISTEN; fi; }
 flock() { :; }
 chown() { :; }
 getconf() { echo 64; }
@@ -65,7 +65,7 @@ df() {
   printf 'Avail\n%s\n' "$TEST_FREE"; }
 systemctl() {
   if [[ $1 == show ]]; then
-    if [[ -f "$ROOT/$4" ]]; then echo LoadState=loaded; else echo LoadState=not-found; return 4; fi
+    if [[ -f "$ROOT/$4" || ( $SCENARIO == check_service && $4 == DmAPService.service ) ]]; then echo LoadState=loaded; else echo LoadState=not-found; return 4; fi
   elif [[ $1 == stop && $SCENARIO == stuck ]]; then return 1
   fi
 }
