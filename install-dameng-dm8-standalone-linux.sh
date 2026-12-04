@@ -419,8 +419,10 @@ check_install_target() {
   local check_unit listeners
 
   unit="DmService${INSTANCE_NAME}.service"
-  exec 9>/run/lock/install-dm8.lock
+  exec 9</run/lock
   flock -n 9 || die "另一个安装进程正在运行"
+  record=/var/lib/dm8-standalone-install
+  [[ ! -e $record && ! -L $record ]] || die "已有安装记录：$record"
   credentials=/root/dm8-initial-passwords
 
   for check_unit in "$unit" DmAPService.service; do
@@ -515,6 +517,12 @@ rollback_install() {
       }
     done
   fi
+  if (( failed == 0 && made_record )) && [[ -f $record/restore-profile ]]; then
+    runuser -u dmdba -- rm -f -- "$planned_home/.bash_profile" || failed=1
+    if [[ -f $record/profile.tar ]]; then
+      runuser -u dmdba -- tar -C "$planned_home" -xpf - < "$record/profile.tar" || failed=1
+    fi
+  fi
   if (( failed == 0 && made_user )); then
     if [[ -n $new_user_home ]]; then
       userdel -r dmdba || failed=1
@@ -527,6 +535,9 @@ rollback_install() {
   fi
   if (( failed == 0 && made_credentials )); then
     rm -f -- "$credentials" || failed=1
+  fi
+  if (( failed == 0 && made_record )); then
+    rm -rf -- "$record" || failed=1
   fi
   return "$failed"
 }
@@ -566,6 +577,7 @@ finish() {
 begin_install() {
   dba=$(generate_password)
   auditor=$(generate_password)
+  made_record=0
   made_group=0
   made_user=0
   new_user_home=''
@@ -717,6 +729,76 @@ prepare_directories() {
   fi
 }
 
+# 记录目录由 root 创建。文件路径以 NUL 分隔，卸载器不执行记录中的内容。
+begin_record() {
+  local candidate parent
+  mkdir -m 0700 -- "$record"
+  made_record=1
+  for candidate in /tmp/hsperfdata_dmdba /var/mail/dmdba /var/spool/mail/dmdba; do
+    parent=$(realpath -e -- "$(dirname -- "$candidate")") || continue
+    candidate=$parent/${candidate##*/}
+    if [[ ! -e $candidate && ! -L $candidate ]]; then
+      printf '%s\0' "$candidate" >> "$record/absent"
+    fi
+  done
+}
+
+save_profile() {
+  [[ -z $new_user_home ]] || return 0
+  local profile=$planned_home/.bash_profile
+  [[ ! -L $profile ]] || die "无法记录符号链接：$profile"
+  if [[ -e $profile ]]; then
+    [[ -f $profile && $(stat -c %h -- "$profile") == 1 ]] || die "无法记录账户配置：$profile"
+    runuser -u dmdba -- tar -C "$planned_home" -cf - .bash_profile > "$record/profile.tar"
+  fi
+  : > "$record/restore-profile"
+}
+
+record_object() {
+  local kind=$1 target=$2 identity
+  [[ -e $target && ! -L $target ]] || return 1
+  identity=$(stat -c '%d:%i' -- "$target")
+  printf '%s\0%s\0%s\0' "$kind" "$identity" "$target" >> "$record/objects"
+}
+
+complete_record() {
+  local entry directory candidate
+  printf '%s\0' "$INSTANCE_NAME" "$DB_NAME" "$home" "$data" "$planned_home" > "$record/layout"
+  getent passwd dmdba > "$record/account"
+  getent group dinstall | cut -d: -f3 > "$record/gid"
+  if (( made_user )); then : > "$record/remove-user"; fi
+  if (( made_group )); then : > "$record/remove-group"; fi
+  for entry in "${owned_dirs[@]}"; do
+    directory=${entry#* }
+    [[ $(stat -c '%d:%i' -- "$directory") == "${entry%% *}" ]] || die "目录已改变：$directory"
+    record_object tree "$directory"
+  done
+  for directory in ${parent_dirs[@]+"${parent_dirs[@]}"}; do
+    record_object empty "$directory"
+  done
+  if [[ -n $new_user_home ]]; then record_object tree "$new_user_home"; fi
+  if [[ -f $record/absent ]]; then
+    while IFS= read -r -d '' candidate; do
+      [[ ! -L $candidate ]] || die "安装期间出现符号链接：$candidate"
+      if [[ -d $candidate ]]; then
+        record_object empty "$candidate"
+      elif [[ -f $candidate ]]; then
+        record_object file "$candidate"
+      fi
+    done < "$record/absent"
+  fi
+  record_object file "$credentials"
+  record_object file "$install_log"
+  if [[ -e $svc_config ]]; then record_object file "$svc_config"; fi
+  if [[ -f $record/restore-profile ]]; then
+    record_object account-home "$planned_home"
+    if [[ -f $planned_home/.bash_profile ]]; then
+      runuser -u dmdba -- sha256sum -- "$planned_home/.bash_profile" | cut -d' ' -f1 > "$record/profile.sha256"
+    fi
+  fi
+  (cd -- "$record" && sha256sum layout objects account gid > complete)
+}
+
 write_credentials() {
   (umask 077; set -C; : > "$credentials")
   made_credentials=1
@@ -828,7 +910,9 @@ main() {
   begin_install
   prepare_media
 
+  begin_record
   prepare_account
+  save_profile
   prepare_directories
   write_credentials
   write_install_config
@@ -838,6 +922,7 @@ main() {
   wait_for_service
   expire_passwords
   report_instance
+  complete_record
 }
 
 on_exit() {
