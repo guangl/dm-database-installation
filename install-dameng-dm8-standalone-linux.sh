@@ -441,6 +441,7 @@ check_target_paths() {
 check_neighbor() {
   local saved=$1 name dbname software storage target existing port
   [[ ! -L $saved && -f $saved/complete && ! -e $saved/removing ]] || die "安装记录不完整：$saved"
+  (cd -- "$saved" && sha256sum --check --status complete) || die "安装记录校验失败：$saved"
   {
     IFS= read -r -d '' name && IFS= read -r -d '' dbname &&
     IFS= read -r -d '' software && IFS= read -r -d '' storage
