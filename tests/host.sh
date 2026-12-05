@@ -1,3 +1,20 @@
+install_test_packages() {
+  printf '%s\n' "$*" >> "$ROOT/package-manager"
+  [[ $SCENARIO != online_package_failure ]] || return 1
+  case "$*" in
+    'apt install -y unzip'|'yum install -y unzip'|'pacman -S --needed --noconfirm unzip')
+      ln -s "$SYSTEM_UNZIP" "$ROOT/bin/unzip" ;;
+    'yum install -y iproute util-linux coreutils')
+      ss() { :; }
+      flock() { :; }
+      ln -s "$SYSTEM_SHA256SUM" "$ROOT/bin/sha256sum" ;;
+    *) return 2 ;;
+  esac
+}
+apt() { install_test_packages apt "$@"; }
+yum() { install_test_packages yum "$@"; }
+pacman() { install_test_packages pacman "$@"; }
+
 curl() {
   local last
   for last in "$@"; do :; done
@@ -6,10 +23,6 @@ curl() {
       [[ $SCENARIO != online_api_check ]] || return 28
       cat "$ROOT/catalog";;
     https://api.github.com/repos/guangl/dm-database-installation/contents/catalog.tsv*) cat "$ROOT/catalog";;
-    https://raw.githubusercontent.com/guangl/dm-database-installation/media-catalog/dmzip/*)
-      while [[ $1 != -o ]]; do shift; done
-      cp "$TEST_HELPER" "$2"
-      if [[ $SCENARIO == online_bad_helper ]]; then echo tampered >> "$2"; fi ;;
     https://download.dameng.com/*)
       case " $* " in
         *" --head "*) printf 'content-length: %s\r\n' "$(wc -c < "$ROOT/archive" | tr -d ' ')";;

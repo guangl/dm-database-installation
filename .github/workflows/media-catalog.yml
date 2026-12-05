@@ -6,6 +6,7 @@ on:
     paths:
       - .github/workflows/media-catalog.yml
       - scripts/**
+      - tests/**
       - install-dameng-dm8-standalone-linux.sh
   schedule:
     - cron: '17 19 * * *' # 北京时间 03:17
@@ -18,28 +19,18 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.25.11'
-          cache: false
-      - name: 编译三种架构的解包工具并核对安装器固定的摘要
-        run: |
-          bash scripts/build-dmzip.sh "$RUNNER_TEMP/catalog/dmzip" > "$RUNNER_TEMP/hashes"
-          while read -r arch digest; do
-            case $arch in amd64) cpu=x86_64;; arm64) cpu=aarch64;; loong64) cpu=loongarch64;; esac
-            grep -Fq "$cpu) digest=$digest ;;" install-dameng-dm8-standalone-linux.sh
-          done < "$RUNNER_TEMP/hashes"
       - name: 验证最小命令环境下的安装流程
         if: github.event_name == 'pull_request'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y zsh ruby-minitest ruby-rexml zip
+          sudo apt-get install -y zsh ruby-minitest ruby-rexml zip unzip
           /usr/bin/ruby tests/test_uninstaller.rb
-          digest=$(awk '$1 == "amd64" {print $2}' "$RUNNER_TEMP/hashes")
-          DMZIP_TEST_HELPER="$RUNNER_TEMP/catalog/dmzip/$digest" /usr/bin/ruby tests/test_installer.rb
+          /usr/bin/ruby tests/test_installer.rb
       - name: 获取官方目录和安装包链接
         if: github.event_name != 'pull_request'
-        run: ruby scripts/sync_catalog.rb "$RUNNER_TEMP/catalog/catalog.json" "$RUNNER_TEMP/catalog/catalog.tsv"
+        run: |
+          mkdir -p "$RUNNER_TEMP/catalog"
+          ruby scripts/sync_catalog.rb "$RUNNER_TEMP/catalog/catalog.json" "$RUNNER_TEMP/catalog/catalog.tsv"
       - uses: actions/upload-artifact@v4
         if: github.event_name != 'pull_request'
         with:
@@ -60,7 +51,7 @@ jobs:
         with:
           name: media-catalog
           path: ${{ runner.temp }}/catalog
-      - name: 发布有变化的目录及配套工具
+      - name: 发布有变化的目录
         run: |
           if git ls-remote --exit-code --heads origin media-catalog >/dev/null; then
             git fetch --depth=1 origin refs/heads/media-catalog
@@ -71,7 +62,7 @@ jobs:
             exit 1
           fi
           cp -R "$RUNNER_TEMP/catalog/." .
-          git add catalog.json catalog.tsv dmzip
+          git add catalog.json catalog.tsv
           if git diff --cached --quiet; then
             echo '官方目录没有变化。'
             exit 0

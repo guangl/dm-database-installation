@@ -59,7 +59,9 @@ parse_args() {
 }
 
 open_install_log() {
-  if (( ! check_only )) && (( EUID == 0 )) && [[ $(uname -s) == Linux ]]; then
+  if (( ! check_only )) && (( EUID == 0 )) && [[ -z $install_log ]] &&
+     command -v date >/dev/null && command -v mktemp >/dev/null &&
+     command -v uname >/dev/null && [[ $(uname -s) == Linux ]]; then
     install_log=$(mktemp --suffix=.log "/var/log/dm8-install-$(date +%Y%m%d)-XXXXXXXX")
     printf '本次安装日志（含初始密码）：%s\n' "$install_log" >&2
     exec >> "$install_log" 2>&1
@@ -86,13 +88,9 @@ validate_settings() {
   fi
 }
 
-detect_platform() {
-  local kernel release
+read_os_release() {
+  local release
 
-  # 在创建锁、账户或目录前完成平台和介质检查。--check 也使用同一路径。
-  kernel=$(uname -s)
-  cpu=$(uname -m)
-  [[ $kernel == Linux ]] || die "当前平台 $kernel/${cpu}；此安装脚本仅支持 Linux。"
   [[ -r /etc/os-release ]] || die "无法读取 /etc/os-release"
   # 子 shell 隔离系统发行版变量，也避免读取调用者传入的 ID。
   os_info=$(unset ID VERSION_ID VERSION PRETTY_NAME; . /etc/os-release
@@ -102,6 +100,14 @@ detect_platform() {
   version=${release%%|*}
   version=${version#V}
   major=${version%%.*}
+}
+
+detect_platform() {
+  local kernel
+
+  kernel=$(uname -s)
+  cpu=$(uname -m)
+  [[ $kernel == Linux ]] || die "当前平台 $kernel/${cpu}；此安装脚本仅支持 Linux。"
   printf '检测平台：%s %s，内核 %s，CPU %s\n' "$os_id" "$version" "$(uname -r)" "$cpu"
   case $os_id in
     rhel|centos) platform="rh$major" ;;
@@ -117,7 +123,107 @@ detect_platform() {
     x86_64|aarch64|loongarch64) ;;
     *) die "脚本尚无 $cpu 的 DM8 介质匹配规则" ;;
   esac
-  [[ -d /run/systemd/system ]] || die "需要正在运行的 systemd"
+}
+
+select_package_manager() {
+  local manager
+  local -a managers
+
+  case $os_id in
+    debian|ubuntu) managers=(apt) ;;
+    centos) managers=(yum dnf) ;;
+    rhel|openeuler) managers=(dnf yum) ;;
+    arch) managers=(pacman) ;;
+    uos) managers=(apt dnf yum) ;;
+    kylin) managers=(dnf yum apt) ;;
+    *) die "脚本尚无 $os_id $version 的介质匹配规则，已停止。" ;;
+  esac
+  package_manager=
+  for manager in "${managers[@]}"; do
+    [[ -n $package_manager ]] || package_manager=$manager
+    if command -v "$manager" >/dev/null; then
+      package_manager=$manager
+      break
+    fi
+  done
+
+  awk_package=gawk
+  libc_package=glibc-common
+  account_package=shadow-utils
+  iproute_package=iproute
+  util_core_package=util-linux
+  mount_package=util-linux
+  case $package_manager in
+    apt)
+      awk_package=mawk
+      libc_package=libc-bin
+      account_package=passwd
+      iproute_package=iproute2
+      mount_package=mount ;;
+    pacman)
+      libc_package=glibc
+      account_package=shadow
+      iproute_package=iproute2 ;;
+  esac
+  if [[ $os_id == rhel || $os_id == centos ]] && [[ $major =~ $digits ]] && (( major >= 9 )); then
+    util_core_package=util-linux-core
+    mount_package=util-linux-core
+  fi
+}
+
+ensure_dependencies() {
+  local spec package tool missing_count=0
+  local -a missing=() packages=()
+
+  for spec in "$@"; do
+    package=${spec%%:*}
+    tool=${spec#*:}
+    command -v "$tool" >/dev/null && continue
+    missing+=("$tool")
+    missing_count=$((missing_count + 1))
+    case " ${packages[*]:-} " in
+      *" $package "*) ;;
+      *) packages+=("$package") ;;
+    esac
+    report "缺少命令 $tool（软件包 $package）"
+  done
+  (( missing_count )) || return 0
+  (( ! check_only )) || die "依赖预检未通过，请使用 $package_manager 安装上述软件包后复查"
+  command -v "$package_manager" >/dev/null || die "找不到软件包管理器 $package_manager，请先安装上述软件包"
+
+  stage='安装系统依赖'
+  report "正在通过 $package_manager 安装：${packages[*]}"
+  case $package_manager in
+    apt) DEBIAN_FRONTEND=noninteractive apt install -y "${packages[@]}" ;;
+    pacman) pacman -S --needed --noconfirm "${packages[@]}" ;;
+    *) "$package_manager" install -y "${packages[@]}" ;;
+  esac
+  for tool in "${missing[@]}"; do
+    command -v "$tool" >/dev/null || die "安装依赖后仍找不到命令 $tool，请检查 PATH 和软件包"
+  done
+}
+
+check_base_dependencies() {
+  local tool
+  local -a dependencies=(
+    "${awk_package}:awk" "${libc_package}:getconf" "${libc_package}:getent" "${iproute_package}:ss"
+    "${util_core_package}:flock" util-linux:runuser
+    bash:bash grep:grep sed:sed tar:tar
+  )
+  for tool in useradd usermod userdel groupadd groupdel gpasswd; do
+    dependencies+=("${account_package}:$tool")
+  done
+  for tool in cat chmod chown cut date df dirname env head id mkdir mktemp mv nproc od realpath rm rmdir sha256sum sleep stat tr uname; do
+    dependencies+=("coreutils:$tool")
+  done
+  if (( $# == 0 )); then
+    dependencies+=(curl:curl)
+  fi
+  ensure_dependencies "${dependencies[@]}"
+}
+
+check_mount_dependencies() {
+  ensure_dependencies "${mount_package}:mount" "${mount_package}:umount" "${util_core_package}:mountpoint"
 }
 
 catalog=https://raw.githubusercontent.com/guangl/dm-database-installation/media-catalog/catalog.tsv
@@ -196,7 +302,6 @@ select_media() {
   media_type=bin
   image=''
   if (( $# == 0 )); then
-    command -v curl >/dev/null || die "在线安装需要 curl；已有本地 ISO 或 BIN 时可直接传入文件路径"
     url=$(resolve_download) || die "无法为当前主机解析达梦官方开发版下载地址"
     image=${url##*/}
     case $image in
@@ -205,9 +310,6 @@ select_media() {
       DMInstall.bin) media_type=bin ;;
       *) die "未知的官方介质格式：$image" ;;
     esac
-    if [[ $media_type == zip ]]; then
-      command -v sha256sum >/dev/null || die "在线 ZIP 安装需要 GNU coreutils 的 sha256sum"
-    fi
     download_bytes=$(fetch --head "$url" | awk 'tolower($1)=="content-length:" {gsub(/\r/,"",$2); n=$2} END {print n}')
     [[ $download_bytes =~ ^[1-9][0-9]*$ ]] || die "无法核实官方介质大小：$url"
     printf '官方介质：%s（%s 字节）\n' "$url" "$download_bytes"
@@ -219,6 +321,7 @@ select_media() {
         media_type=iso
         image=${media##*/} ;;
       *)
+        ensure_dependencies "${util_core_package}:findmnt"
         source_device=$(findmnt -n -o SOURCE -T "$media") || die "无法识别安装介质所在的挂载点"
         if [[ $source_device == /dev/loop* && -r /sys/class/block/${source_device##*/}/loop/backing_file ]]; then
           IFS= read -r image < "/sys/class/block/${source_device##*/}/loop/backing_file"
@@ -393,6 +496,12 @@ check_space() {
 
 preflight() {
   validate_settings "$@"
+  read_os_release
+  [[ -d /run/systemd/system ]] || die "需要正在运行的 systemd"
+  command -v systemctl >/dev/null || die "找不到 systemctl，请检查当前系统的 systemd 安装"
+  select_package_manager
+  check_base_dependencies "$@"
+  open_install_log
   detect_platform
   select_media "$@"
   check_media_platform
@@ -401,6 +510,12 @@ preflight() {
   resolve_directories
   check_cpu_memory
   check_space "$(((download_bytes + 1048575) / 1048576))"
+  if (( check_only )); then
+    case $media_type in
+      zip) ensure_dependencies unzip:unzip ;;
+      iso) check_mount_dependencies ;;
+    esac
+  fi
 }
 
 xml_text() {
@@ -675,36 +790,76 @@ begin_install() {
   trap 'exit 143' TERM
 }
 
-fetch_zip_helper() {
-  local digest helper_url actual_digest
+extract_zip_media() {
+  local archive=$media_dir/package listing selection member checksum payload_bytes actual_digest
+  local -a zip_reader
+  zip_reader=(env -u UNZIP -u UNZIPOPT -u ZIPINFO -u ZIPINFOOPT LC_ALL=C unzip)
 
-  stage='获取 ZIP 解包工具'
-  case $cpu in
-    x86_64) digest=a494faa4f09ba09d3c2d07d8ab7309d3cba051be749e8ee41f5974851f1a59a7 ;;
-    aarch64) digest=84ea19e047c6f536133384c92ed685ec45bc7cfd49630783e7e0f33ec82ec250 ;;
-    loongarch64) digest=5d38ab815228027d2d9ec72978d1a8cc4b8c5aa63c0c0e7521da80694a6c3f6f ;;
+  listing=$("${zip_reader[@]}" -Z -l -T "$archive")
+  selection=$(printf '%s\n' "$listing" | LC_ALL=C awk '
+    $4 ~ /^[0-9]+$/ && $8 ~ /^[0-9]+\.[0-9]+$/ {
+      name = $0
+      for (i = 1; i <= 8; i++) sub(/^[[:space:]]*[^[:space:]]+/, "", name)
+      sub(/^[[:space:]]+/, "", name)
+      key = tolower(name)
+      if (key ~ /[.]iso$/ || name ~ /(^|\/)DMInstall[.]bin$/) {
+        count++
+        member = name
+        bytes = $4
+        kind = key ~ /[.]iso$/ ? "iso" : "bin"
+      }
+      if (key ~ /_sha256[.]txt$/) {
+        checksums[key] = name
+        sizes[key] = $4
+        duplicates[key]++
+      }
+    }
+    END {
+      if (count != 1) {
+        print count ? "ZIP 中含有多个安装介质" : "ZIP 中缺少安装介质" > "/dev/stderr"
+        exit 1
+      }
+      key = tolower(member) "_sha256.txt"
+      if (duplicates[key] > 1 || sizes[key] > 8192) {
+        print "异常的 SHA256 校验文件" > "/dev/stderr"
+        exit 1
+      }
+      printf "%s\t%s\t%s\t%s\n", kind, bytes, member, checksums[key]
+    }') || die "无法选定 ZIP 中的安装介质"
+  IFS=$'\t' read -r media_type payload_bytes member checksum <<< "$selection"
+  case $member$checksum in
+    *[\*\?\[\\]*) die "ZIP 介质或校验文件包含 unzip 通配符" ;;
   esac
-  helper_url="https://raw.githubusercontent.com/guangl/dm-database-installation/media-catalog/dmzip/$digest"
-  if ! fetch --retry 0 --max-time 20 -o "$media_dir/dmzip" "$helper_url"; then
-    fetch --max-time 30 -H 'Accept: application/vnd.github.raw+json' -o "$media_dir/dmzip" \
-      "https://api.github.com/repos/guangl/dm-database-installation/contents/dmzip/$digest?ref=media-catalog"
-  fi
+  (( ${#payload_bytes} <= 19 )) &&
+    [[ ${#payload_bytes} != 19 || $payload_bytes < 4611686018427387905 ]] ||
+    die "异常的介质长度"
 
-  actual_digest=$(sha256sum < "$media_dir/dmzip")
-  [[ ${actual_digest%% *} == "$digest" ]] || die "ZIP 解包工具的 SHA256 校验失败"
-  chmod 0700 "$media_dir/dmzip"
+  check_space "$(((payload_bytes + 1048575) / 1048576))"
+  printf '正在解包并检查介质：%s\n' "$media_type" >&2
+  media=$media_dir/payload
+  # 只输出选中的条目，写入固定文件，避免使用 ZIP 条目决定落盘路径。
+  (umask 077; "${zip_reader[@]}" -p "$archive" "$member" | head -c "$((payload_bytes + 1))" > "$media")
+  [[ $(stat -c %s -- "$media") == "$payload_bytes" ]] || die "官方 ZIP 的介质大小不符"
+  if [[ -n $checksum ]]; then
+    (umask 077; "${zip_reader[@]}" -p "$archive" "$checksum" | head -c 8193 > "$media_dir/checksum")
+    [[ $(stat -c %s -- "$media_dir/checksum") -le 8192 ]] || die "异常的 SHA256 校验文件"
+    actual_digest=$(sha256sum < "$media")
+    LC_ALL=C grep -Eiq "(^|[^[:alnum:]_])${actual_digest%% *}([^[:alnum:]_]|$)" "$media_dir/checksum" ||
+      die "官方 ZIP 内的介质 SHA256 校验失败"
+  fi
+  if [[ $media_type == bin ]]; then
+    chmod 0755 "$media"
+  fi
 }
 
 prepare_media() {
-  local payload payload_bytes
-
   if [[ -n $url || $media_type == iso ]]; then
     media_dir=$(mktemp -d -- "$DM_INSTALL_TMPDIR/dm8-media.XXXXXXXX")
     chmod 0711 "$media_dir"
   fi
 
   if [[ $media_type == zip ]]; then
-    fetch_zip_helper
+    ensure_dependencies unzip:unzip
   fi
 
   if [[ -n $url ]]; then
@@ -720,19 +875,12 @@ prepare_media() {
 
   if [[ $media_type == zip ]]; then
     stage='解包与校验'
-    payload=$("$media_dir/dmzip" inspect "$media_dir")
-    media_type=${payload%% *}
-    payload_bytes=${payload#* }
-    check_space "$(((payload_bytes + 1048575) / 1048576))"
-    printf '正在解包并检查介质：%s\n' "$media_type" >&2
-    "$media_dir/dmzip" extract "$media_dir"
-    media=$media_dir/payload
-    if [[ $media_type == bin ]]; then
-      chmod 0755 "$media"
-    fi
+    extract_zip_media
   fi
 
   if [[ $media_type == iso ]]; then
+    check_mount_dependencies
+    stage='挂载 ISO 介质'
     check_iso "$media"
     mkdir "$media_dir/iso"
     mount_attempted=1
@@ -1073,6 +1221,8 @@ main() {
   parse_args "$@"
   shift "$option_count"
 
+  (( check_only )) || (( EUID == 0 )) || die "请以 root 执行安装"
+  PATH="$PATH:/usr/sbin:/sbin"
   open_install_log
   report '本脚本仅适用于开发环境，禁止用于生产环境。'
   # 两种模式共用预检；实际安装才会在预检通过后获取锁、创建账户和目录。
@@ -1083,7 +1233,6 @@ main() {
     report '预检结束，本次未执行安装。'
     return 0
   fi
-  (( EUID == 0 )) || die "请以 root 执行安装"
   report "已完成平台与资源预检：$os_id $version / $cpu"
 
   exec 9</run/lock
