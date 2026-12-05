@@ -1,0 +1,40 @@
+name: Verify official DM8 media on Debian 13
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  official-debian:
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start Debian 13 with systemd
+        run: |
+          docker build -t dm8-debian13 - <<'DOCKERFILE'
+          FROM debian:13
+          RUN apt-get update && apt-get install -y --no-install-recommends systemd systemd-sysv dbus ca-certificates curl unzip iproute2 && apt-get clean
+          STOPSIGNAL SIGRTMIN+3
+          CMD ["/sbin/init"]
+          DOCKERFILE
+          sudo modprobe loop || test -c /dev/loop-control
+          docker run -d --name dm8-debian13 --privileged --cgroupns=private \
+            --tmpfs /run --tmpfs /run/lock \
+            -v "$GITHUB_WORKSPACE:/source:ro" dm8-debian13
+          for i in {1..30}; do
+            if docker exec dm8-debian13 systemctl show -p Version >/dev/null 2>&1; then exit 0; fi
+            sleep 1
+          done
+          docker logs dm8-debian13
+          exit 1
+      - name: Install official media and verify database startup
+        run: |
+          docker exec dm8-debian13 bash -ec '
+            install -d -m 0711 /home/dm8-tmp
+            export DM_INSTALL_TMPDIR=/home/dm8-tmp LOG_SIZE=256
+            bash /source/install-dameng-dm8-standalone-linux.sh
+            systemctl is-active DmServiceDMSERVER.service
+            ss -H -ltn "sport = :5236" | grep -q LISTEN
+            test -z "$(find /home/dm8-tmp -mindepth 1 -print -quit)"
+          '

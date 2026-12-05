@@ -853,10 +853,9 @@ extract_zip_media() {
 }
 
 prepare_media() {
-  if [[ -n $url || $media_type == iso ]]; then
-    media_dir=$(mktemp -d -- "$DM_INSTALL_TMPDIR/dm8-media.XXXXXXXX")
-    chmod 0711 "$media_dir"
-  fi
+  stage='准备安装临时目录'
+  media_dir=$(mktemp -d -- "$DM_INSTALL_TMPDIR/dm8-media.XXXXXXXX")
+  chmod 0711 "$media_dir"
 
   if [[ $media_type == zip ]]; then
     ensure_dependencies unzip:unzip
@@ -1068,7 +1067,13 @@ XML
 install_database() {
   stage='安装软件并初始化数据库'
   report "${stage}：$DB_NAME"
-  runuser -u dmdba -- "$media" -q "$config"
+  local vendor_tmpdir=$media_dir/installer
+  mkdir -m 0700 -- "$vendor_tmpdir"
+  chown dmdba:dinstall "$vendor_tmpdir"
+  runuser -u dmdba -- test -w "$vendor_tmpdir" &&
+    runuser -u dmdba -- test -x "$vendor_tmpdir" ||
+    die "dmdba 无法写入专用安装临时目录：$vendor_tmpdir，请检查 DM_INSTALL_TMPDIR 及其上级目录权限"
+  runuser -u dmdba -- env DM_INSTALL_TMPDIR="$vendor_tmpdir" TMPDIR="$vendor_tmpdir" "$media" -q "$config"
   # 建库参数由 dminit 读取。部分介质会忽略安装 XML 中的 AUTO_ADJ_PARA。
   rm -f -- "$config"
   config=$(mktemp /run/dm8-install.XXXXXXXX)

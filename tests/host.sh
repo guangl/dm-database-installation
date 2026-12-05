@@ -47,7 +47,12 @@ nproc() { echo "$TEST_CORES"; }
 findmnt() { echo /dev/simulated; }
 ss() { if [[ $SCENARIO == check_busy ]]; then echo LISTEN; fi; }
 flock() { :; }
-chown() { :; }
+chown() {
+  if [[ $2 == */dm8-media.*/installer ]]; then
+    [[ $1 == dmdba:dinstall ]] || return 1
+    printf '%s\n' "$2" > "$ROOT/vendor-tmp-owner"
+  fi
+}
 getconf() { echo 64; }
 getent() {
   case "$1" in

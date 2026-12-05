@@ -140,6 +140,10 @@ class InstallerTest < Minitest::Test
       assert_equal @success, output.include?('SYSDBA=')
       if @success
         assert_includes output, 'vendor-install-detail'
+        vendor_tmp = File.read('vendor-tmp-used').chomp
+        assert_match(%r{/dm8-media\.[^/]+/installer\z}, vendor_tmp)
+        assert_equal File.read('vendor-tmp-owner').chomp, vendor_tmp
+        refute File.exist?(vendor_tmp)
         refute_includes stdout + stderr, 'vendor-install-detail'
         assert_includes stderr, '正在注册并启动'
         assert_includes stderr, 'disql /@localhost:5236 as sysdba'
