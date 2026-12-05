@@ -1,11 +1,19 @@
-install_test_unzip() {
-  printf '%s\n' "$*" > "$ROOT/package-manager"
+install_test_packages() {
+  printf '%s\n' "$*" >> "$ROOT/package-manager"
   [[ $SCENARIO != online_package_failure ]] || return 1
-  [[ $* == 'apt install -y unzip' || $* == 'yum install -y unzip' ]] || return 2
-  ln -s "$SYSTEM_UNZIP" "$ROOT/bin/unzip"
+  case "$*" in
+    'apt install -y unzip'|'yum install -y unzip'|'pacman -S --needed --noconfirm unzip')
+      ln -s "$SYSTEM_UNZIP" "$ROOT/bin/unzip" ;;
+    'yum install -y iproute util-linux coreutils')
+      ss() { :; }
+      flock() { :; }
+      ln -s "$SYSTEM_SHA256SUM" "$ROOT/bin/sha256sum" ;;
+    *) return 2 ;;
+  esac
 }
-apt() { install_test_unzip apt "$@"; }
-yum() { install_test_unzip yum "$@"; }
+apt() { install_test_packages apt "$@"; }
+yum() { install_test_packages yum "$@"; }
+pacman() { install_test_packages pacman "$@"; }
 
 curl() {
   local last

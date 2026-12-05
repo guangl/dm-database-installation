@@ -16,11 +16,15 @@ class InstallerTest < Minitest::Test
   # The simulated server only sees the base commands used by the shell installer.
   SERVER_PATH = File.join(BUILD_DIR, 'bin')
   Dir.mkdir(SERVER_PATH)
-  %w[bash zsh awk cat chmod cp cut date dirname env grep head ln mkdir mv sha256sum rmdir sed sleep touch tr wc tar].each do |tool|
+  %w[bash zsh awk cat chmod cp cut date dirname env grep head ln mkdir mv rmdir sed sleep touch tr wc tar].each do |tool|
     src = ENV.fetch('PATH').split(':').map { |dir| File.join(dir, tool) }.find { |p| File.executable?(p) }
     File.symlink(src, File.join(SERVER_PATH, tool))
   end
-  SYSTEM_UNZIP = File.realpath(ENV.fetch('PATH').split(':').map { |dir| File.join(dir, 'unzip') }.find { |p| File.executable?(p) })
+  def self.system_tool(name)
+    ENV.fetch('PATH').split(':').map { |dir| File.join(dir, name) }.find { |p| File.executable?(p) } || raise("Missing #{name}")
+  end
+  SYSTEM_UNZIP = system_tool('unzip')
+  SYSTEM_SHA256SUM = system_tool('sha256sum')
   PATHS = {
 
     '/var/log/dm8-install-' => 'dm8-install-log-', '/etc/os-release' => 'os-release',
@@ -31,8 +35,8 @@ class InstallerTest < Minitest::Test
     '/etc/kylin-release' => 'kylin-release'
   }.freeze
   SUCCESS = %w[force_resources success auto_adj_enabled charset_gb18030 iso online online_bin online_direct_iso online_direct_bin
-               online_debian online_arch online_arch_rh7 online_debian_centos online_no_hash online_debian_missing_unzip online_centos_missing_unzip].freeze
-  CHECKS = %w[check check_busy check_record check_service split_ok split_low online_check online_api_check].freeze
+               online_debian online_arch online_arch_rh7 online_debian_centos online_no_hash online_debian_missing_unzip online_centos_missing_unzip online_arch_missing_unzip missing_commands].freeze
+  CHECKS = %w[check check_busy check_record check_service split_ok split_low online_check online_api_check check_missing_commands check_missing_mount online_check_missing_unzip].freeze
   FAILURES = %w[force_wrong_os invalid_charset wrong_os wrong_cpu low_cpu low_memory low_disk media_failure
                 sql_failure osauth_denied stuck iso_failure online_bad_hash online_package_failure online_two_payloads online_unmatched truncated_pipe].freeze
 
@@ -41,7 +45,8 @@ class InstallerTest < Minitest::Test
     File.write('meminfo', "MemAvailable: #{low_memory ? 1048575 : 1048576} kB\n")
     File.write('os-release', "ID=centos\nVERSION_ID=7\n")
     env = {
-      'PATH' => "#{File.join(@root, 'bin')}:#{SERVER_PATH}", 'SYSTEM_UNZIP' => SYSTEM_UNZIP, 'LC_ALL' => 'C', 'ROOT' => @root, 'DM_PATH' => @home,
+      'PATH' => "#{File.join(@root, 'bin')}:#{SERVER_PATH}", 'SYSTEM_UNZIP' => SYSTEM_UNZIP,
+      'SYSTEM_SHA256SUM' => SYSTEM_SHA256SUM, 'LC_ALL' => 'C', 'ROOT' => @root, 'DM_PATH' => @home,
       'DM_INSTALL_TMPDIR' => @root, 'SCENARIO' => @success ? 'success' : @scenario,
       'DM_MEDIA_NAME' => "dm8_20240116_x86_rh#{@scenario.end_with?('wrong_os') ? 8 : 7}_64.iso",
       'TEST_CPU' => @scenario == 'wrong_cpu' ? 'aarch64' : 'x86_64',
@@ -49,8 +54,11 @@ class InstallerTest < Minitest::Test
       'TEST_FREE' => (17 * 1024**2 - (%w[low_disk force_resources].include?(@scenario) ? 1 : 0)).to_s
     }
     Dir.mkdir('bin')
-    unless %w[online_debian_missing_unzip online_centos_missing_unzip online_package_failure].include?(@scenario)
+    unless %w[online_debian_missing_unzip online_centos_missing_unzip online_arch_missing_unzip online_check_missing_unzip online_package_failure].include?(@scenario)
       File.symlink(SYSTEM_UNZIP, 'bin/unzip')
+    end
+    unless %w[missing_commands check_missing_commands].include?(@scenario)
+      File.symlink(SYSTEM_SHA256SUM, 'bin/sha256sum')
     end
     env['AUTO_ADJ_PARA'] = '1' if @scenario == 'auto_adj_enabled'
     env['CHARSET'] = '0' if @scenario == 'charset_gb18030'
@@ -72,7 +80,7 @@ class InstallerTest < Minitest::Test
   def prepare_media(env)
     FileUtils.cp(MEDIA, 'DMInstall.bin')
     File.chmod(0755, 'DMInstall.bin')
-    return 'DMInstall.bin' unless @online || @scenario.start_with?('iso')
+    return 'DMInstall.bin' unless @online || @scenario.start_with?('iso') || @scenario == 'check_missing_mount'
     File.write('os-release', "ID=arch\n") if @scenario.start_with?('online_arch')
     File.write('os-release', "ID=debian\nVERSION_ID=13\n") if @scenario.start_with?('online_debian')
     rh = %w[online_debian online_debian_missing_unzip online_arch_rh7].include?(@scenario)
@@ -103,7 +111,18 @@ class InstallerTest < Minitest::Test
   end
 
   def verify_result(status, stdout, stderr)
-    assert_equal @success || (@checking && !%w[split_low check_busy check_record check_service].include?(@scenario)), status.success?, stderr
+    assert_equal @success || (@checking && !%w[split_low check_busy check_record check_service check_missing_commands check_missing_mount online_check_missing_unzip].include?(@scenario)), status.success?, stderr
+    case @scenario
+    when 'missing_commands', 'check_missing_commands'
+      assert_includes stderr, '缺少命令 ss（软件包 iproute）'
+      assert_includes stderr, '缺少命令 flock（软件包 util-linux）'
+      assert_includes stderr, '缺少命令 sha256sum（软件包 coreutils）'
+    when 'check_missing_mount'
+      assert_includes stderr, '缺少命令 mount（软件包 util-linux）'
+      assert_includes stderr, '缺少命令 umount（软件包 util-linux）'
+    when 'online_check_missing_unzip'
+      assert_includes stderr, '缺少命令 unzip（软件包 unzip）'
+    end
     assert_includes stderr, 'TCP 5236 已被占用' if @scenario == 'check_busy'
     assert_includes stderr, '已有安装记录' if @scenario == 'check_record'
     assert_includes stderr, '服务已存在：DmAPService.service' if @scenario == 'check_service'
@@ -158,6 +177,10 @@ class InstallerTest < Minitest::Test
       assert_equal "apt install -y unzip\n", File.read('package-manager')
     when 'online_centos_missing_unzip', 'online_package_failure'
       assert_equal "yum install -y unzip\n", File.read('package-manager')
+    when 'online_arch_missing_unzip'
+      assert_equal "pacman -S --needed --noconfirm unzip\n", File.read('package-manager')
+    when 'missing_commands'
+      assert_equal "yum install -y iproute util-linux coreutils\n", File.read('package-manager')
     else
       refute File.exist?('package-manager')
     end
@@ -174,8 +197,15 @@ class InstallerTest < Minitest::Test
     env = environment
     env['DM_DATA_DIR'] = @external_data if @external_data
     media = prepare_media(env)
-    entry = HOST + "\n" + SCRIPT.gsub(Regexp.union(PATHS.keys)) { |path| File.join(@root, PATHS.fetch(path)) }
-    entry = entry.gsub('(( EUID == 0 ))', 'true')
+    host = HOST.dup
+    case @scenario
+    when 'missing_commands', 'check_missing_commands'
+      host << "\nunset -f ss flock curl\n"
+    when 'check_missing_mount'
+      host << "\nunset -f mount umount\n"
+    end
+    entry = host + "\n" + SCRIPT.gsub(Regexp.union(PATHS.keys)) { |path| File.join(@root, PATHS.fetch(path)) }
+    entry = entry.gsub('(( EUID == 0 ))', 'true').sub('  PATH="$PATH:/usr/sbin:/sbin"', '  :')
       File.write('test-entry', entry)
     args = []
     args << '--force' if @scenario.start_with?('force_')
