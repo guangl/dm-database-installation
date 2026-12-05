@@ -675,36 +675,105 @@ begin_install() {
   trap 'exit 143' TERM
 }
 
-fetch_zip_helper() {
-  local digest helper_url actual_digest
+ensure_unzip() {
+  local manager
+  local -a managers
 
-  stage='获取 ZIP 解包工具'
-  case $cpu in
-    x86_64) digest=a494faa4f09ba09d3c2d07d8ab7309d3cba051be749e8ee41f5974851f1a59a7 ;;
-    aarch64) digest=84ea19e047c6f536133384c92ed685ec45bc7cfd49630783e7e0f33ec82ec250 ;;
-    loongarch64) digest=5d38ab815228027d2d9ec72978d1a8cc4b8c5aa63c0c0e7521da80694a6c3f6f ;;
+  stage='准备 ZIP 解包工具'
+  command -v unzip >/dev/null && return 0
+
+  case $os_id in
+    debian|ubuntu) managers=(apt) ;;
+    centos) managers=(yum dnf) ;;
+    rhel|openeuler) managers=(dnf yum) ;;
+    arch) managers=(pacman) ;;
+    uos) managers=(apt dnf yum) ;;
+    kylin) managers=(dnf yum apt) ;;
   esac
-  helper_url="https://raw.githubusercontent.com/guangl/dm-database-installation/media-catalog/dmzip/$digest"
-  if ! fetch --retry 0 --max-time 20 -o "$media_dir/dmzip" "$helper_url"; then
-    fetch --max-time 30 -H 'Accept: application/vnd.github.raw+json' -o "$media_dir/dmzip" \
-      "https://api.github.com/repos/guangl/dm-database-installation/contents/dmzip/$digest?ref=media-catalog"
-  fi
+  for manager in "${managers[@]}"; do
+    command -v "$manager" >/dev/null || continue
+    report "正在通过 $manager 安装 unzip……"
+    case $manager in
+      apt) DEBIAN_FRONTEND=noninteractive apt install -y unzip ;;
+      pacman) pacman -S --needed --noconfirm unzip ;;
+      *) "$manager" install -y unzip ;;
+    esac
+    command -v unzip >/dev/null || die "已执行 $manager 安装，但 PATH 中找不到 unzip"
+    return 0
+  done
+  die "找不到 $os_id 的软件包管理器，请先安装 unzip"
+}
 
-  actual_digest=$(sha256sum < "$media_dir/dmzip")
-  [[ ${actual_digest%% *} == "$digest" ]] || die "ZIP 解包工具的 SHA256 校验失败"
-  chmod 0700 "$media_dir/dmzip"
+extract_zip_media() {
+  local archive=$media_dir/package listing selection member checksum payload_bytes actual_digest
+  local -a zip_reader
+  zip_reader=(env -u UNZIP -u UNZIPOPT -u ZIPINFO -u ZIPINFOOPT LC_ALL=C unzip)
+
+  listing=$("${zip_reader[@]}" -Z -l -T "$archive")
+  selection=$(printf '%s\n' "$listing" | LC_ALL=C awk '
+    $4 ~ /^[0-9]+$/ && $8 ~ /^[0-9]+\.[0-9]+$/ {
+      name = $0
+      for (i = 1; i <= 8; i++) sub(/^[[:space:]]*[^[:space:]]+/, "", name)
+      sub(/^[[:space:]]+/, "", name)
+      key = tolower(name)
+      if (key ~ /[.]iso$/ || name ~ /(^|\/)DMInstall[.]bin$/) {
+        count++
+        member = name
+        bytes = $4
+        kind = key ~ /[.]iso$/ ? "iso" : "bin"
+      }
+      if (key ~ /_sha256[.]txt$/) {
+        checksums[key] = name
+        sizes[key] = $4
+        duplicates[key]++
+      }
+    }
+    END {
+      if (count != 1) {
+        print count ? "ZIP 中含有多个安装介质" : "ZIP 中缺少安装介质" > "/dev/stderr"
+        exit 1
+      }
+      key = tolower(member) "_sha256.txt"
+      if (duplicates[key] > 1 || sizes[key] > 8192) {
+        print "异常的 SHA256 校验文件" > "/dev/stderr"
+        exit 1
+      }
+      printf "%s\t%s\t%s\t%s\n", kind, bytes, member, checksums[key]
+    }') || die "无法选定 ZIP 中的安装介质"
+  IFS=$'\t' read -r media_type payload_bytes member checksum <<< "$selection"
+  case $member$checksum in
+    *[\*\?\[\\]*) die "ZIP 介质或校验文件包含 unzip 通配符" ;;
+  esac
+  (( ${#payload_bytes} <= 19 )) &&
+    [[ ${#payload_bytes} != 19 || $payload_bytes < 4611686018427387905 ]] ||
+    die "异常的介质长度"
+
+  check_space "$(((payload_bytes + 1048575) / 1048576))"
+  printf '正在解包并检查介质：%s\n' "$media_type" >&2
+  media=$media_dir/payload
+  # 只输出选中的条目，写入固定文件，避免使用 ZIP 条目决定落盘路径。
+  (umask 077; "${zip_reader[@]}" -p "$archive" "$member" | head -c "$((payload_bytes + 1))" > "$media")
+  [[ $(stat -c %s -- "$media") == "$payload_bytes" ]] || die "官方 ZIP 的介质大小不符"
+  if [[ -n $checksum ]]; then
+    (umask 077; "${zip_reader[@]}" -p "$archive" "$checksum" | head -c 8193 > "$media_dir/checksum")
+    [[ $(stat -c %s -- "$media_dir/checksum") -le 8192 ]] || die "异常的 SHA256 校验文件"
+    actual_digest=$(sha256sum < "$media")
+    LC_ALL=C grep -Eiq "(^|[^[:alnum:]_])${actual_digest%% *}([^[:alnum:]_]|$)" "$media_dir/checksum" ||
+      die "官方 ZIP 内的介质 SHA256 校验失败"
+  fi
+  if [[ $media_type == bin ]]; then
+    chmod 0755 "$media"
+  fi
 }
 
 prepare_media() {
-  local payload payload_bytes
-
   if [[ -n $url || $media_type == iso ]]; then
     media_dir=$(mktemp -d -- "$DM_INSTALL_TMPDIR/dm8-media.XXXXXXXX")
     chmod 0711 "$media_dir"
   fi
 
   if [[ $media_type == zip ]]; then
-    fetch_zip_helper
+    ensure_unzip
   fi
 
   if [[ -n $url ]]; then
@@ -720,16 +789,7 @@ prepare_media() {
 
   if [[ $media_type == zip ]]; then
     stage='解包与校验'
-    payload=$("$media_dir/dmzip" inspect "$media_dir")
-    media_type=${payload%% *}
-    payload_bytes=${payload#* }
-    check_space "$(((payload_bytes + 1048575) / 1048576))"
-    printf '正在解包并检查介质：%s\n' "$media_type" >&2
-    "$media_dir/dmzip" extract "$media_dir"
-    media=$media_dir/payload
-    if [[ $media_type == bin ]]; then
-      chmod 0755 "$media"
-    fi
+    extract_zip_media
   fi
 
   if [[ $media_type == iso ]]; then
