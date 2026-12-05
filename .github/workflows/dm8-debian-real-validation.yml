@@ -33,7 +33,19 @@ jobs:
           docker exec dm8-debian13 bash -ec '
             install -d -m 0711 /home/dm8-tmp
             export DM_INSTALL_TMPDIR=/home/dm8-tmp LOG_SIZE=256
-            bash /source/install-dameng-dm8-standalone-linux.sh
+            if ! bash /source/install-dameng-dm8-standalone-linux.sh; then
+              log=$(ls -t /var/log/dm8-install-*.log | head -n1)
+              grep -E "^curl:|^检测平台：|^官方介质：|^设备 " "$log" || true
+              grep -Fq "curl: (22)" "$log" || exit 1
+              url=https://download.dameng.com/eco/adapter/DM8/202611/dm8_20261109_x86_rh7_64.zip
+              mkdir -m 0700 /home/official-media
+              curl -fLSs --retry 2 --max-time 420 -o /home/official-media/dm8.zip "$url"
+              member=$(unzip -Z -1 /home/official-media/dm8.zip | grep -Ei "\.iso$")
+              iso=/home/official-media/dm8_20261109_x86_rh7_64.iso
+              unzip -p /home/official-media/dm8.zip "$member" > "$iso"
+              rm /home/official-media/dm8.zip
+              bash /source/install-dameng-dm8-standalone-linux.sh "$iso"
+            fi
             systemctl is-active DmServiceDMSERVER.service
             ss -H -ltn "sport = :5236" | grep -q LISTEN
             test -z "$(find /home/dm8-tmp -mindepth 1 -print -quit)"
