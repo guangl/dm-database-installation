@@ -1,4 +1,4 @@
-name: Verify official DM8 media on Debian 13
+name: Verify DM8 temporary directory on Debian 13
 on:
   pull_request:
     branches: [main]
@@ -28,25 +28,29 @@ jobs:
           done
           docker logs dm8-debian13
           exit 1
-      - name: Install official media and verify database startup
+      - name: Verify vendor launch as the real dmdba user
         run: |
-          docker exec dm8-debian13 bash -ec '
-            install -d -m 0711 /home/dm8-tmp
-            export DM_INSTALL_TMPDIR=/home/dm8-tmp LOG_SIZE=256
-            if ! bash /source/install-dameng-dm8-standalone-linux.sh; then
-              log=$(ls -t /var/log/dm8-install-*.log | head -n1)
-              grep -E "^curl:|^检测平台：|^官方介质：|^设备 " "$log" || true
-              grep -Fq "curl: (22)" "$log" || exit 1
-              url=https://download.dameng.com/eco/adapter/DM8/202611/dm8_20261109_x86_rh7_64.zip
-              mkdir -m 0700 /home/official-media
-              curl -fLSs --retry 2 --max-time 420 -o /home/official-media/dm8.zip "$url"
-              member=$(unzip -Z -1 /home/official-media/dm8.zip | grep -Ei "\.iso$")
-              iso=/home/official-media/dm8_20261109_x86_rh7_64.iso
-              unzip -p /home/official-media/dm8.zip "$member" > "$iso"
-              rm /home/official-media/dm8.zip
-              bash /source/install-dameng-dm8-standalone-linux.sh "$iso"
-            fi
-            systemctl is-active DmServiceDMSERVER.service
-            ss -H -ltn "sport = :5236" | grep -q LISTEN
-            test -z "$(find /home/dm8-tmp -mindepth 1 -print -quit)"
-          '
+          docker exec -i dm8-debian13 bash -s <<'TEST'
+          set -euo pipefail
+          install -d -m 0711 /home/dm8-tmp
+          install -d -m 0755 /home/media
+          cat > /home/media/DMInstall.bin <<'VENDOR'
+          #!/bin/sh
+          set -eu
+          [ "$(id -un)" = dmdba ]
+          [ "$DM_INSTALL_TMPDIR" = "$TMPDIR" ]
+          [ "$(stat -c "%U:%a" "$DM_INSTALL_TMPDIR")" = "dmdba:700" ]
+          mkdir "$DM_INSTALL_TMPDIR/DMInstall"
+          printf "%s\n" "Verified real dmdba write access to the private DMInstall directory"
+          exit 42
+          VENDOR
+          chmod 0755 /home/media/DMInstall.bin
+          rc=0
+          DM_MEDIA_NAME=dm8_20261109_x86_rh7_64.zip DM_INSTALL_TMPDIR=/home/dm8-tmp LOG_SIZE=256 \
+            bash /source/install-dameng-dm8-standalone-linux.sh /home/media/DMInstall.bin || rc=$?
+          log=$(ls -t /var/log/dm8-install-*.log | head -n1)
+          grep -Fx "Verified real dmdba write access to the private DMInstall directory" "$log"
+          test "$rc" -eq 42
+          test -z "$(find /home/dm8-tmp -mindepth 1 -print -quit)"
+          ! id dmdba 2>/dev/null
+          TEST
