@@ -1,5 +1,14 @@
 #!/bin/sh
 set -eu
+case $DM_INSTALL_TMPDIR in
+  "$ROOT"/dm8-media.*/installer) ;;
+  *) echo "安装程序没有收到专用临时目录" >&2; exit 22 ;;
+esac
+[ "$TMPDIR" = "$DM_INSTALL_TMPDIR" ]
+[ "$(cat "$ROOT/vendor-tmp-owner")" = "$DM_INSTALL_TMPDIR" ]
+[ "$("$GNU_STAT" -c %a -- "$DM_INSTALL_TMPDIR")" = 700 ]
+mkdir "$DM_INSTALL_TMPDIR/DMInstall"
+printf '%s\n' "$DM_INSTALL_TMPDIR" > "$ROOT/vendor-tmp-used"
 echo vendor-install-detail
 cp "$2" "$ROOT/observed.xml"
 [ "$SCENARIO" != media_failure ] || exit 21

@@ -21,7 +21,7 @@ GitHub Action 每天北京时间 **03:17** 同步达梦下载页当前列出的 
 
 安装前检查所需的系统命令。缺少命令时，Debian 和 Ubuntu 使用 `apt`，CentOS 优先使用 `yum`，RHEL 和 openEuler 优先使用 `dnf`，Arch 使用 `pacman`，统信 UOS 和银河麒麟按系统上可用的包管理器安装。已有命令直接复用，缺少的同一软件包只安装一次。使用 `--check` 时，脚本仅报告缺少的命令和对应软件包。目标机器须已运行 systemd。
 
-在线模式需要 `curl`，在线 ZIP 介质需要 `unzip`，挂载 ISO 需要 `mount`、`umount` 和 `mountpoint`。在线 ZIP 的预检可以检查 `unzip`，包内介质类型在实际下载后确定。如果解出 ISO，脚本还会检查挂载命令。脚本从官方 ZIP 解出唯一的 ISO 或 DMInstall.bin，有随包 SHA256 时会校验。下载使用 DM_INSTALL_TMPDIR，下载前按包大小检查空间，解包前按包内载荷大小复查。[达梦开发版下载](https://eco.dameng.com/download/)
+在线模式需要 `curl`，在线 ZIP 介质需要 `unzip`，挂载 ISO 需要 `mount`、`umount` 和 `mountpoint`。在线 ZIP 的预检可以检查 `unzip`，包内介质类型在实际下载后确定。如果解出 ISO，脚本还会检查挂载命令。脚本从官方 ZIP 解出唯一的 ISO 或 DMInstall.bin，有随包 SHA256 时会校验。`DM_INSTALL_TMPDIR` 指向的绝对路径及其上级目录需允许 `dmdba` 穿过。脚本在其中为达梦安装程序创建归 `dmdba` 所有的私有临时目录，并在退出时清理。下载使用 DM_INSTALL_TMPDIR，下载前按包大小检查空间，解包前按包内载荷大小复查。[达梦开发版下载](https://eco.dameng.com/download/)
 
 **已有本地介质时**，在项目目录中可直接向脚本传入 ISO 或 DMInstall.bin。ISO 会被只读挂载，安装结束或可处理的失败退出时自动卸载；已挂载的 BIN 可直接运行。两种形式均支持 Bash、Zsh 和 `--check`。
 
