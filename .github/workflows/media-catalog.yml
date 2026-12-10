@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: 验证最小命令环境下的安装流程
         if: github.event_name == 'pull_request'
         run: |
@@ -31,7 +31,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/catalog"
           ruby scripts/sync_catalog.rb "$RUNNER_TEMP/catalog/catalog.json" "$RUNNER_TEMP/catalog/catalog.tsv"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: github.event_name != 'pull_request'
         with:
           name: media-catalog
@@ -46,8 +46,8 @@ jobs:
       group: dm-media-catalog
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: media-catalog
           path: ${{ runner.temp }}/catalog
