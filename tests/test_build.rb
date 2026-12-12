@@ -27,7 +27,7 @@ class BuildTest < Minitest::Test
         assert FileUtils.compare_file(File.join(ROOT, script), path)
       end
 
-      File.open(File.join(dir, 'src/shared.sh'), 'a') { |file| file.puts '# changed' }
+      File.open(File.join(dir, 'src/shared/record.sh'), 'a') { |file| file.puts '# changed' }
       output, status = build(dir, '--check')
       refute status.success?
       scripts.each do |script|

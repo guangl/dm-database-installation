@@ -1,25 +1,26 @@
-preflight() {
-  validate_settings "$@"
-  read_os_release
-  [[ -d /run/systemd/system ]] || die "需要正在运行的 systemd"
-  command -v systemctl >/dev/null || die "找不到 systemctl，请检查当前系统的 systemd 安装"
-  select_package_manager
-  check_base_dependencies "$@"
-  open_install_log
-  detect_platform
-  select_media "$@"
-  check_media_platform
-  check_selected_media
+report_install_target() {
+  report '' '【安装目标】' \
+    "  主机平台：$os_id${version:+ $version} / $cpu" \
+    "  安装介质：$image" \
+    "  数据库名：$DB_NAME" \
+    "  实例名称：$INSTANCE_NAME" \
+    "  监听端口：$PORT_NUM" \
+    "  软件目录：$home" \
+    "  数据目录：$data"
+}
 
-  resolve_directories
-  check_cpu_memory
-  check_space "$(((download_bytes + 1048575) / 1048576))"
-  if (( check_only )); then
-    case $media_type in
-      zip) ensure_dependencies unzip:unzip ;;
-      iso) check_mount_dependencies ;;
-    esac
-  fi
+report_instance() {
+  # 凭据只追加到本次安装的私有日志。
+  printf '\n[本次安装生成的初始密码（明文）]\nSYSDBA=%s\nSYSAUDITOR=%s\n' "$dba" "$auditor" >> "$install_log"
+  report '' '【连接与维护】' \
+    "  操作系统登录：sudo -H -u dmdba /bin/bash -l" \
+    "  加载本实例环境：$env_command" \
+    "  本机认证登录：disql /@localhost:$PORT_NUM as sysdba" \
+    "  本机连接：127.0.0.1:$PORT_NUM" \
+    "  服务状态：systemctl status $unit" \
+    "  配置文件：$ini" \
+    "  初始密码文件：$credentials（首次登录请改密）" \
+    "  安装日志：$install_log（含初始密码）"
 }
 
 main() {
@@ -34,7 +35,8 @@ main() {
   preflight "$@"
   if (( ! check_only )); then
     report "已完成平台与资源预检：$os_id $version / $cpu"
-    acquire_lock '另一个安装进程正在运行'
+    exec 9</run/lock
+    flock -n 9 || die "另一个安装或卸载进程正在运行"
   fi
   check_install_target
   report_install_target
@@ -42,10 +44,7 @@ main() {
     report '预检结束，本次未执行安装。'
     return 0
   fi
-  execute_install
-}
 
-execute_install() {
   begin_install
   prepare_media
 
@@ -54,9 +53,9 @@ execute_install() {
   save_profile
   prepare_directories
   write_credentials
+  write_install_config
 
-  install_software
-  initialize_database
+  install_database
   configure_login_environment
   start_services
   wait_for_service
@@ -65,6 +64,16 @@ execute_install() {
   verify_local_osauth
   report_instance
   complete_record
+}
+
+on_exit() {
+  local rc=$1
+
+  if (( rollback_armed )); then
+    finish "$rc"
+  elif (( rc )) && [[ -n $install_log ]]; then
+    report "预检失败（退出码 $rc），详情见 $install_log"
+  fi
 }
 
 {

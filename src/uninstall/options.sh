@@ -1,3 +1,8 @@
+# 单机开发环境。整段输入解析完成后才执行，避免截断的下载开始停服。
+
+set -euo pipefail
+script_name=$0
+
 die() {
   printf '%s\n' "$*" >&2
   exit 1

@@ -1,40 +1,35 @@
 # frozen_string_literal: true
 
-# 发布物可直接通过管道执行，目标主机无需仓库、Ruby 或额外下载。
+# 保留可单独下载、通过管道执行的入口，目标机不需要 Ruby 或仓库中的其他文件。
 ROOT = File.expand_path('..', __dir__)
-MODULES = {
-  'install' => %w[cli platform catalog media directories resources target rollback download account record database services main],
-  'uninstall' => %w[cli record account services objects main]
+SOURCES = {
+  'install' => %w[
+    options platform selection resources preflight shared/systemd shared/record target
+    shared/objects rollback shared/profile transaction media account record database services main
+  ],
+  'uninstall' => %w[
+    options shared/record record account shared/systemd services shared/objects objects shared/profile profile main
+  ]
 }.freeze
 
-def render(command, modules)
-  paths = ['src/shared.sh'] + modules.map { |name| "src/#{command}/#{name}.sh" }
-  header = <<~SH
-    #!/usr/bin/env bash
-    # 单机开发环境专用，禁止用于生产环境。完整解析末尾的命令组后才执行。
-    # 由 scripts/build.rb 生成。请修改 src/ 下的源码后重新生成。
-  SH
-  sections = paths.map do |path|
-    "# --- #{path} ---\n" + File.read(File.join(ROOT, path), encoding: 'UTF-8')
-  end
-  ([header] + sections).join("\n")
-end
-
-abort '用法：ruby scripts/build.rb [--check]' unless ARGV.empty? || ARGV == ['--check']
+abort '用法：ruby scripts/build.rb [--check]' unless [[], ['--check']].include?(ARGV)
 stale = []
-MODULES.each do |command, modules|
-  filename = "#{command}-dameng-dm8-standalone-linux.sh"
-  target = File.join(ROOT, filename)
-  content = render(command, modules)
-  next if File.file?(target) && File.executable?(target) && File.binread(target) == content.b
+SOURCES.each do |command, modules|
+  name = "#{command}-dameng-dm8-standalone-linux.sh"
+  output = File.join(ROOT, name)
+  parts = modules.map do |mod|
+    directory = mod.include?('/') ? 'src' : "src/#{command}"
+    path = "#{directory}/#{mod}.sh"
+    "# #{path}\n#{File.read(File.join(ROOT, path), encoding: 'UTF-8')}"
+  end
+  script = "#!/usr/bin/env bash\n# 由 ruby scripts/build.rb 生成，请修改 src/ 中的源文件。\n" + parts.join("\n")
+  next if File.executable?(output) && File.read(output, encoding: 'UTF-8') == script
 
   if ARGV.empty?
-    File.binwrite(target, content)
-    File.chmod(0755, target)
-    puts "已生成 #{filename}"
+    File.write(output, script, encoding: 'UTF-8')
+    File.chmod(0o755, output)
   else
-    stale << filename
+    stale << name
   end
 end
-
-abort "分发脚本需要更新，请运行 ruby scripts/build.rb：#{stale.join('、')}" unless stale.empty?
+abort "请执行 ruby scripts/build.rb 更新 #{stale.join(', ')}" unless stale.empty?
