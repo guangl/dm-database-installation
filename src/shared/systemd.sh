@@ -5,3 +5,9 @@ unit_state() {
   [[ $value == LoadState=?* ]] || return 1
   printf '%s' "${value#LoadState=}"
 }
+
+unit_belongs_to_install() {
+  local name=$1 start
+  start=$(systemctl show -p ExecStart "$name") || return 1
+  [[ $start == *"{ path=$home/bin/${name%.service} ;"* ]]
+}

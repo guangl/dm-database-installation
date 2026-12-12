@@ -92,6 +92,10 @@ df() {
   printf 'Avail\n%s\n' "$TEST_FREE"; }
 systemctl() {
   if [[ $1 == show ]]; then
+    if [[ $3 == ExecStart ]]; then
+      echo "ExecStart={ path=$DM_PATH/bin/${4%.service} ; ... }"
+      return
+    fi
     if [[ -f "$ROOT/$4" || ( $SCENARIO == check_service && $4 == DmAPService.service ) ]]; then echo LoadState=loaded; else echo LoadState=not-found; return 4; fi
   elif [[ $1 == restart ]]; then
     [[ -e $ROOT/osauth-configured ]] && touch "$ROOT/osauth-restarted"
@@ -106,6 +110,7 @@ stat() {
   else "$GNU_STAT" "$@"; fi
 }
 rm() { "$GNU_RM" "$@"; }
+rmdir() { "$GNU_RMDIR" "$@"; }
 realpath() { "$GNU_REALPATH" "$@"; }
 mktemp() { "$GNU_MKTEMP" "$@"; }
 bash() {
@@ -116,7 +121,7 @@ bash() {
   fi
   case "${1##*/}" in
     root_installer.sh) touch "$ROOT/DmAPService.service" "$ROOT/svc.conf";;
-    dm_service_installer.sh) touch "$ROOT/DmService${5}.service";;
+    dm_service_installer.sh) touch "$ROOT/registered"; touch "$ROOT/DmService${5}.service";;
     dm_service_uninstaller.sh) rm "$ROOT/$3.service";;
     *) return 1;;
   esac

@@ -15,6 +15,11 @@ class UninstallerTest < Minitest::Test
     rmdir() { command "$RMDIR" "$@"; }
     rm() { command "$RM" "$@"; }
     getent() {
+      if [[ $scenario == missing_user && -e $root/stops && $1 == passwd ]]; then return 2; fi
+      if [[ $scenario == account_changed && -e $root/stops && $1 == passwd ]]; then
+        echo 'dmdba:x:888:123::/home/dmdba:/bin/bash'
+        return
+      fi
       case $1 in
         passwd) echo 'dmdba:x:123:123::/home/dmdba:/bin/bash';;
         group) echo 'dinstall:x:123:';;
@@ -26,16 +31,23 @@ class UninstallerTest < Minitest::Test
     systemctl() {
       case $1 in
         list-unit-files) echo 'DmServiceAPP.service enabled';;
-        list-units) if [[ $scenario == shared ]]; then echo 'DmServiceOTHER.service loaded'; fi;;
+        list-units) if [[ $scenario == shared || ( $scenario == new_service && -e $root/stops ) ]]; then echo 'DmServiceOTHER.service loaded'; fi;;
         show)
           case $3 in
             LoadState) if [[ -e $root/$4 ]]; then echo LoadState=loaded; else echo LoadState=not-found; return 4; fi;;
+            ActiveState) if [[ $scenario == restarted ]]; then echo ActiveState=active; else echo ActiveState=inactive; fi;;
             FragmentPath) echo "FragmentPath=$root/$4";;
-            ExecStart) echo "ExecStart={ path=${DM_INSTALL_DIR}/bin/${4%.service} ; ... }";;
+            ExecStart)
+              if [[ $scenario == replaced_service && -e $root/stops ]]; then echo 'ExecStart={ path=/other/bin ; ... }'; return; fi
+              echo "ExecStart={ path=${DM_INSTALL_DIR}/bin/${4%.service} ; ... }";;
           esac;;
         stop)
           echo "$2" >> "$root/stops"
           if [[ $scenario == changed ]]; then echo 'INSTANCE_NAME = OTHER' > "$DM_DATA_DIR/MYDB/dm.ini"; fi
+          if [[ $scenario == replaced_file && $2 == DmServiceAPP.service ]]; then
+            mv "$root/$2" "$root/previous"
+            touch "$root/$2"
+          fi
           if [[ $scenario == lost_backup ]]; then rm -f "$root/record/profile.tar"; fi
           [[ $scenario != stuck ]] ;;
         disable) echo "$2" >> "$root/disabled";;
@@ -83,6 +95,10 @@ class UninstallerTest < Minitest::Test
     FileUtils.remove_entry(@root)
   end
 
+  def shell
+    'bash'
+  end
+
   def invoke(scenario, *args)
     env = {'root' => @root, 'DM_INSTALL_DIR' => @home, 'DM_DATA_DIR' => File.dirname(@data),
            'INSTANCE_NAME' => 'APP', 'DB_NAME' => 'MYDB', 'scenario' => scenario}
@@ -91,7 +107,7 @@ class UninstallerTest < Minitest::Test
     end
     env['MV'] = '/usr/bin/false' if scenario == 'move_failure'
     script = @script.sub('mv -fT', '"$MV" -fT')
-    Open3.capture2e(env, 'bash', '-s', '--', *args, stdin_data: script)
+    Open3.capture2e(env, shell, '-s', '--', *args, stdin_data: script)
   end
 
   def test_preview_and_remove
@@ -161,6 +177,17 @@ class UninstallerTest < Minitest::Test
     refute invoke('ok', '--yes').last.success?
     assert_equal ['DmServiceAPP.service'], File.readlines(File.join(@root, 'stops'), chomp: true)
     assert File.exist?(File.join(@data, 'SYSTEM.DBF'))
+  end
+
+  %w[account_changed missing_user new_service replaced_service replaced_file restarted].each do |scenario|
+    define_method("test_recheck_#{scenario}") do
+      output, status = invoke(scenario, '--yes')
+      refute status.success?, output
+      assert File.exist?(File.join(@root, 'stops')), output
+      refute File.exist?(File.join(@root, 'disabled'))
+      assert File.exist?(File.join(@root, 'DmServiceAPP.service'))
+      assert File.exist?(File.join(@data, 'SYSTEM.DBF'))
+    end
   end
 
   def test_configuration_changed_during_stop
@@ -288,5 +315,11 @@ class UninstallerTest < Minitest::Test
     refute invoke('stuck', '--yes').last.success?
     assert File.exist?(File.join(@root, 'DmServiceAPP.service'))
     assert File.exist?(File.join(@home, 'bin/dmserver'))
+  end
+end
+
+class ZshUninstallerTest < UninstallerTest
+  def shell
+    'zsh'
   end
 end

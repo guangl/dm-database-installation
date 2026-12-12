@@ -29,7 +29,7 @@ class InstallerTest < Minitest::Test
   SYSTEM_SHA256SUM = system_tool('sha256sum')
   PATHS = {
 
-    '/sys/class/block/' => 'block/', '/var/log/dm8-install-' => 'dm8-install-log-', '/etc/os-release' => 'os-release',
+    '/proc/self/mountinfo' => 'mountinfo', '/sys/class/block/' => 'block/', '/var/log/dm8-install-' => 'dm8-install-log-', '/etc/os-release' => 'os-release',
     '/run/systemd/system' => '.', '/proc/meminfo' => 'meminfo',
     '/root/dm8-initial-passwords' => 'passwords', '/run/lock' => '.', '/var/lib/dm8-standalone-install' => 'record', '/tmp/hsperfdata_dmdba' => 'javatmp',
     '/etc/dm_svc.conf' => 'svc.conf', '/run/dm8-install.' => 'dm8-install.',
@@ -39,11 +39,12 @@ class InstallerTest < Minitest::Test
   SUCCESS = %w[force_resources success auto_adj_enabled charset_gb18030 iso online online_bin online_direct_iso online_direct_bin
                online_debian online_arch online_arch_rh7 online_debian_centos online_no_hash online_debian_missing_unzip online_centos_missing_unzip online_arch_missing_unzip missing_commands].freeze
   CHECKS = %w[check check_loop check_busy check_record check_service split_ok split_low online_check online_api_check check_missing_commands check_missing_mount online_check_missing_unzip].freeze
-  FAILURES = %w[force_wrong_os invalid_charset wrong_os wrong_cpu low_cpu low_memory low_disk media_failure
+  FAILURES = %w[force_wrong_os invalid_charset wrong_os wrong_cpu low_cpu low_memory low_disk media_failure home_failure wrong_init_name wrong_init_port
                 sql_failure osauth_denied stuck iso_failure online_bad_hash online_package_failure online_two_payloads online_unmatched truncated_pipe].freeze
 
   def environment
     low_memory = %w[low_memory force_resources].include?(@scenario)
+    FileUtils.touch('mountinfo')
     File.write('meminfo', "MemAvailable: #{low_memory ? 1048575 : 1048576} kB\n")
     File.write('os-release', "ID=centos\nVERSION_ID=7\n")
     env = {
@@ -159,6 +160,10 @@ class InstallerTest < Minitest::Test
         end
       end
     end
+    if @scenario == 'stuck'
+      assert File.exist?('DmServiceDMSERVER.service')
+      assert File.exist?('DmAPService.service')
+    end
     if @success || @scenario == 'stuck'
       assert_equal 0600, File.stat('passwords').mode & 0777
       assert_equal 'N', REXML::Document.new(File.read('observed.xml')).root.elements['INIT_DB'].text
@@ -169,10 +174,19 @@ class InstallerTest < Minitest::Test
       %w[PAGE_SIZE EXTENT_SIZE].each { |key| assert_equal '32', params.fetch(key) }
       refute_equal params.fetch('SYSDBA_PWD'), params.fetch('SYSAUDITOR_PWD')
     else
+      if @scenario.start_with?('wrong_init')
+        assert_includes stderr, @scenario == 'wrong_init_port' ? 'PORT_NUM' : 'INSTANCE_NAME'
+        refute File.exist?('registered')
+      end
+      if @scenario == 'home_failure'
+        assert File.file?('dmdba/backup.sql'), '回退误删了新账户主目录中的文件'
+        refute File.exist?(@home)
+      end
       %w[passwords user group auth-member auth-group dmdba svc.conf DmAPService.service DmServiceDMSERVER.service].each do |name|
+        next if @scenario == 'home_failure' && name == 'dmdba'
         refute File.exist?(name), name
       end
-      if %w[media_failure sql_failure iso_failure].include?(@scenario)
+      if %w[media_failure home_failure wrong_init_name wrong_init_port sql_failure iso_failure].include?(@scenario)
         assert File.exist?('observed.xml')
       elsif !%w[online_bad_hash online_package_failure online_two_payloads].include?(@scenario)
         refute File.exist?('lock')
@@ -194,6 +208,7 @@ class InstallerTest < Minitest::Test
   end
 
   def exercise(shell)
+    @shell = shell
     @success = SUCCESS.include?(@scenario)
     @checking = CHECKS.include?(@scenario)
     @online = @scenario.start_with?('online')
@@ -217,7 +232,8 @@ class InstallerTest < Minitest::Test
     end
     entry = host + "\n" + SCRIPT.gsub(Regexp.union(PATHS.keys)) { |path| File.join(@root, PATHS.fetch(path)) }
     entry = entry.gsub('(( EUID == 0 ))', 'true').sub('  PATH="$PATH:/usr/sbin:/sbin"', '  :')
-      File.write('test-entry', entry)
+    entry = entry.sub('== 0:700', "== #{Process.uid}:700")
+    File.write('test-entry', entry)
     args = []
     args << '--force' if @scenario.start_with?('force_')
     args << '--check' if @checking
@@ -237,24 +253,53 @@ class InstallerTest < Minitest::Test
     script = script.gsub(Regexp.union(PATHS.keys)) { |path| File.join(@root, PATHS.fetch(path)) }
                    .sub('(( EUID == 0 ))', 'true')
                    .sub("== 0:700", "== #{Process.uid}:700")
-                   .sub('/proc/self/mountinfo', '"$ROOT/mountinfo"')
                    .sub('/usr/lib/systemd/system/$name', '$ROOT/$name')
     systemd = <<~'SH'
-      rmdir() { "$GNU_RMDIR" "$@"; }
       systemctl() {
         [[ $1 == show ]] || return 0
         case $3 in
           LoadState) if [[ -e $ROOT/$4 ]]; then echo LoadState=loaded; else echo LoadState=not-found; return 4; fi;;
+          ActiveState) echo ActiveState=inactive;;
           FragmentPath) echo "FragmentPath=$ROOT/$4";;
           ExecStart) echo "ExecStart={ path=$DM_PATH/bin/${4%.service} ; ... }";;
         esac
       }
     SH
     File.write('test-uninstall', HOST + "\n" + systemd + script)
-    Open3.capture2e(env, 'bash', 'test-uninstall', option, unsetenv_others: true)
+    Open3.capture2e(env, @shell, 'test-uninstall', option, unsetenv_others: true)
   end
 
   %w[bash zsh].each do |shell|
+    define_method("test_secondary_preflight_#{shell}") do
+      Dir.mktmpdir do |dir|
+        Dir.chdir(dir) do
+          @scenario = 'success'
+          first = exercise(shell)
+          second = first.merge('DM_INSTALL_DIR' => File.join(@root, 'second'), 'INSTANCE_NAME' => 'SECOND', 'PORT_NUM' => '5528')
+          command = [shell, 'test-entry', '--check', File.join(@root, 'DMInstall.bin')]
+          ini = File.join(@home, 'data/DAMENG/dm.ini')
+          original = File.read(ini)
+          ["", "PORT_NUM=bad", "PORT_NUM=65536", "PORT_NUM=5236\nPORT_NUM=5528"].each do |ports|
+            File.write(ini, "INSTANCE_NAME=DMSERVER\n#{ports}\n")
+            out, status = Open3.capture2e(second, *command, unsetenv_others: true)
+            refute status.success?, ports
+            assert_includes out, 'PORT_NUM'
+          end
+          File.write(ini, original)
+          File.write('passwords-SECOND', 'keep')
+          out, status = Open3.capture2e(second, *command, unsetenv_others: true)
+          refute status.success?
+          assert_includes out, 'passwords-SECOND'
+          File.unlink('passwords-SECOND')
+          File.unlink('user')
+          out, status = Open3.capture2e(second, *command, unsetenv_others: true)
+          refute status.success?
+          assert_includes out, 'dmdba'
+          refute File.exist?('record/SECOND.install')
+        end
+      end
+    end
+
     define_method("test_coexisting_installs_#{shell}") do
       Dir.mktmpdir do |dir|
         Dir.chdir(dir) do
@@ -316,6 +361,12 @@ class InstallerTest < Minitest::Test
           FileUtils.touch('mountinfo')
           env = exercise(shell)
           if account == 'existing'
+            FileUtils.touch('record/remove-user')
+            out, status = uninstall(env, '--yes')
+            refute status.success?
+            assert_includes out, '安装记录校验失败'
+            assert File.exist?('DmServiceDMSERVER.service')
+            File.unlink('record/remove-user')
             backup = File.binread('record/profile.tar')
             File.unlink('record/profile.tar')
             out, status = uninstall(env, '--check')
@@ -323,7 +374,15 @@ class InstallerTest < Minitest::Test
             assert_includes out, '安装记录校验失败'
             File.binwrite('record/profile.tar', backup)
           end
-          File.write('dmdba/backup.sql', 'keep') if account == 'new_with_files'
+          if account == 'new_with_files'
+            File.write('dmdba/backup.sql', 'keep')
+            File.unlink('record/remove-group')
+            out, status = uninstall(env, '--yes')
+            refute status.success?
+            assert_includes out, '安装记录校验失败'
+            assert File.exist?('DmServiceDMSERVER.service')
+            FileUtils.touch('record/remove-group')
+          end
           out, status = uninstall(env, '--check')
           assert status.success?, out
           assert File.exist?('passwords')

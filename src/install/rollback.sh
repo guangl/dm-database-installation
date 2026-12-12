@@ -4,7 +4,9 @@ remove_unit() {
   systemctl daemon-reload || return 1
   state_after=$(unit_state "$name") || return 1
   [[ $state_after != not-found ]] || return 0
+  [[ $state_after == loaded ]] && unit_belongs_to_install "$name" || return 1
   systemctl stop "$name" || return 1
+  unit_belongs_to_install "$name" || return 1
   bash "$home/script/root/dm_service_uninstaller.sh" -n "${name%.service}" </dev/null || return 1
   systemctl daemon-reload || return 1
   [[ $(unit_state "$name") == not-found ]]

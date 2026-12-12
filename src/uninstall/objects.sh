@@ -4,7 +4,7 @@ process_objects() {
     IFS= read -r -d '' identity && IFS= read -r -d '' target || die '安装记录被截断'
     [[ $target == /* && $target != / ]] || die '安装记录中的路径无效'
     if [[ ! -e $target && ! -L $target ]]; then continue; fi
-    [[ $(realpath -e -- "$target") == "$target" && $(stat -c '%d:%i' -- "$target") == "$identity" ]] ||
+    [[ -n $identity && $(object_identity "$target") == "$identity" ]] ||
       die "对象已被替换：$target"
     # 旧记录把新建账户的整个主目录标为 tree，也只允许清理空目录。
     if [[ $kind == tree && $target == "$account_home" ]]; then kind=empty; fi

@@ -1,10 +1,13 @@
 resolve_directories() {
-  local base_home
+  local base_home account
 
   # 查询已登记或将由 useradd 使用的主目录，无需创建账户。
-  if getent passwd dmdba >/dev/null; then
-    planned_home=$(getent passwd dmdba | cut -d: -f6)
+  if account=$(getent passwd dmdba); then
+    check_dmdba
+    planned_home=$(printf '%s\n' "$account" | cut -d: -f6)
+    [[ $planned_home == /* && -d $planned_home ]] || die '无法确定 dmdba 的主目录'
   else
+    [[ $? == 2 ]] || die '无法查询 dmdba 账户'
     base_home=$(PATH="$PATH:/usr/sbin:/sbin" useradd -D | sed -n 's/^HOME=//p')
     [[ $base_home == /* ]] || die "无法确定新用户主目录"
     planned_home=$base_home/dmdba

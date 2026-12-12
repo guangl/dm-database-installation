@@ -1,5 +1,6 @@
 read_record() {
   registry=/var/lib/dm8-standalone-install
+  require_record_directory "$registry"
   record=$registry
   secondary=0
   if [[ -n ${INSTANCE_NAME:-} ]]; then
@@ -13,18 +14,13 @@ read_record() {
     local child
     if [[ -n ${ZSH_VERSION:-} ]]; then setopt localoptions nonomatch; fi
     for child in "$registry"/*.install; do
-      [[ ! -e $child ]] || die "请先卸载依赖共享服务的实例：${child##*/}"
+      [[ ! -e $child && ! -L $child ]] || die "请先卸载依赖共享服务的实例：${child##*/}"
     done
   fi
-  [[ -d $record && ! -L $record && $(stat -c '%u:%a' "$record") == 0:700 ]] ||
-    die '缺少可信的安装记录。旧版安装请按 README 核对后手动卸载。'
   verify_record
   has_profile_backup=0
   if [[ -f $record/profile.tar ]]; then has_profile_backup=1; fi
-  {
-    IFS= read -r -d '' instance && IFS= read -r -d '' db &&
-    IFS= read -r -d '' home && IFS= read -r -d '' data && IFS= read -r -d '' account_home
-  } < "$record/layout" || die '安装布局不完整'
+  read_layout
   [[ ${INSTANCE_NAME:-$instance} == "$instance" && ${DB_NAME:-$db} == "$db" &&
      $(realpath -m -- "${DM_INSTALL_DIR:-$home}") == "$home" &&
      $(realpath -m -- "${DM_DATA_DIR:-$data}") == "$data" ]] || die '参数与安装记录不符'
@@ -38,15 +34,5 @@ check_instance() {
         ( -f $record/removing-files || ( ! -e $data && ! -L $data ) ) ]]; then
     return 0
   fi
-  [[ -f $ini && ! -L $ini ]] || die "实例配置无效：$ini"
-  awk -v name="$instance" '
-    toupper($0) ~ /^[[:space:]]*INSTANCE_NAME[[:space:]]*=/ {
-      count++
-      sub(/^[^=]*=[[:space:]]*/, "")
-      sub(/[;#].*/, "")
-      sub(/[[:space:]]+$/, "")
-      if ($0 != name) invalid=1
-    }
-    END {exit (count != 1 || invalid)}
-  ' "$ini" || die '实例配置与安装记录不符，INSTANCE_NAME 必须唯一且匹配'
+  check_ini_name "$ini" "$instance"
 }

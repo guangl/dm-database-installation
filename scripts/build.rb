@@ -4,11 +4,11 @@
 ROOT = File.expand_path('..', __dir__)
 SOURCES = {
   'install' => %w[
-    options platform selection resources preflight shared/systemd target
-    rollback shared/profile transaction media account record database services main
+    options platform selection resources preflight shared/systemd shared/record target
+    shared/objects rollback shared/profile transaction media account record database services main
   ],
   'uninstall' => %w[
-    options shared/record record account services shared/objects objects shared/profile profile main
+    options shared/record record account shared/systemd services shared/objects objects shared/profile profile main
   ]
 }.freeze
 
@@ -18,7 +18,8 @@ SOURCES.each do |command, modules|
   name = "#{command}-dameng-dm8-standalone-linux.sh"
   output = File.join(ROOT, name)
   parts = modules.map do |mod|
-    path = "src/#{mod.include?('/') ? mod : "#{command}/#{mod}"}.sh"
+    directory = mod.include?('/') ? 'src' : "src/#{command}"
+    path = "#{directory}/#{mod}.sh"
     "# #{path}\n#{File.read(File.join(ROOT, path))}"
   end
   script = "#!/usr/bin/env bash\n# 由 ruby scripts/build.rb 生成，请修改 src/ 中的源文件。\n" + parts.join("\n")

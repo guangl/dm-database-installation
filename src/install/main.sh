@@ -33,18 +33,18 @@ main() {
   report '本脚本仅适用于开发环境，禁止用于生产环境。'
   # 两种模式共用预检；实际安装才会在预检通过后获取锁、创建账户和目录。
   preflight "$@"
+  if (( ! check_only )); then
+    report "已完成平台与资源预检：$os_id $version / $cpu"
+    exec 9</run/lock
+    flock -n 9 || die "另一个安装或卸载进程正在运行"
+  fi
+  check_install_target
+  report_install_target
   if (( check_only )); then
-    check_install_target
-    report_install_target
     report '预检结束，本次未执行安装。'
     return 0
   fi
-  report "已完成平台与资源预检：$os_id $version / $cpu"
 
-  exec 9</run/lock
-  flock -n 9 || die "另一个安装进程正在运行"
-  check_install_target
-  report_install_target
   begin_install
   prepare_media
 

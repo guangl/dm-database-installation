@@ -15,74 +15,38 @@ restore_saved_profile() {
 }
 
 rollback_install() {
-  local failed=$1 entry directory
-
+  local failed=$1 entry
   if (( registration_started )); then
-    remove_unit "$unit" || {
-      echo "无法注销服务：$unit" >&2
-      failed=1
-    }
+    remove_unit "$unit" || { echo "无法注销服务：$unit" >&2; return 1; }
   fi
   if (( root_started )); then
-    remove_unit DmAPService.service || {
-      echo "无法注销 DmAPService.service" >&2
-      failed=1
-    }
+    remove_unit DmAPService.service || { echo "无法注销 DmAPService.service" >&2; return 1; }
   fi
-  # 临时资源清理或服务注销失败时，保留后续文件和账户，供人工核查。
-  if (( failed == 0 && root_started )); then
-    rm -f -- "$svc_config" || failed=1
+  # 清理临时资源或注销服务失败时保留文件和账户，供人工核查。
+  (( ! failed )) || return 1
+  if (( root_started )); then rm -f -- "$svc_config" || return 1; fi
+  for entry in "${owned_dirs[@]}"; do
+    remove_object tree "${entry%% *}" "${entry#* }" || return 1
+  done
+  for entry in "${parent_dirs[@]}"; do
+    remove_object empty "${entry%% *}" "${entry#* }" || return 1
+  done
+  if (( made_record )) && [[ -f $record/restore-profile ]]; then
+    restore_saved_profile || return 1
   fi
-  if (( failed == 0 )); then
-    for entry in "${owned_dirs[@]}"; do
-      directory=${entry#* }
-      # 删除前核对规范路径、设备号和 inode，防止误删安装期间被替换的目录。
-      if [[ $(realpath -e -- "$directory") != "$directory" ||
-            $(stat -c '%d:%i' -- "$directory") != "${entry%% *}" ]]; then
-        echo "目录标识已改变：$directory" >&2
-        failed=1
-        break
-      fi
-      rm -rf --one-file-system -- "$directory" || {
-        failed=1
-        break
-      }
-    done
-  fi
-  if (( failed == 0 )); then
-    for directory in "${parent_dirs[@]}"; do
-      rmdir -- "$directory" || {
-        failed=1
-        break
-      }
-    done
-  fi
-  if (( failed == 0 && made_record )) && [[ -f $record/restore-profile ]]; then
-    restore_saved_profile || failed=1
-  fi
-  if (( failed == 0 && added_auth_member )); then
-    gpasswd -d dmdba dmdba || failed=1
-  fi
-  if (( failed == 0 && made_auth_group )); then
-    groupdel dmdba || failed=1
-  fi
-  if (( failed == 0 && made_user )); then
+  if (( added_auth_member )); then gpasswd -d dmdba dmdba || return 1; fi
+  if (( made_auth_group )); then groupdel dmdba || return 1; fi
+  if (( made_user )); then
+    # 主目录中可能已有用户文件，和正常卸载一样只移除空目录。
     if [[ -n $new_user_home ]]; then
-      userdel -r dmdba || failed=1
-    else
-      userdel dmdba || failed=1
+      remove_object empty "$new_home_id" "$new_user_home" || return 1
     fi
+    userdel dmdba || return 1
   fi
-  if (( failed == 0 && made_group )); then
-    groupdel dinstall || failed=1
-  fi
-  if (( failed == 0 && made_credentials )); then
-    rm -f -- "$credentials" || failed=1
-  fi
-  if (( failed == 0 && made_record )); then
-    rm -rf -- "$record" || failed=1
-  fi
-  return "$failed"
+  if (( made_group )); then groupdel dinstall || return 1; fi
+  if (( made_credentials )); then rm -f -- "$credentials" || return 1; fi
+  if (( made_record )); then rm -rf -- "$record" || return 1; fi
+  return 0
 }
 
 finish() {
@@ -126,6 +90,7 @@ begin_install() {
   made_group=0
   made_user=0
   new_user_home=''
+  new_home_id=''
   made_credentials=0
   config=''
   media_dir=''

@@ -8,6 +8,8 @@ start_services() {
   fi
   ini=$data/$DB_NAME/dm.ini
   [[ -s $ini ]] || die "未生成实例配置：$ini"
+  check_ini_name "$ini" "$INSTANCE_NAME"
+  [[ $(ini_setting "$ini" PORT_NUM) == "$PORT_NUM" ]] || die "建库后的 PORT_NUM 与预期不符：$ini"
   registration_started=1
   bash "$home/script/root/dm_service_installer.sh" -t dmserver -p "$INSTANCE_NAME" -dm_ini "$ini"
   systemctl daemon-reload

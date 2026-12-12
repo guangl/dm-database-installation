@@ -1,7 +1,19 @@
+check_dmdba() {
+  local uid primary
+  uid=$(id -u dmdba) && primary=$(id -gn dmdba) &&
+    [[ $uid =~ $digits && $uid != 0 && $primary == dinstall ]] ||
+    die "请核对 dmdba 账户和主组 dinstall"
+}
+
 prepare_account() {
   local user_home spool dmdba_home
 
   stage='准备账户和安装目录'
+  # 下载期间共享账户可能发生变化，附加实例只复用已登记账户。
+  if (( secondary )); then
+    check_shared_account
+    return 0
+  fi
   if ! getent group dinstall >/dev/null; then
     groupadd dinstall
     made_group=1
@@ -17,10 +29,12 @@ prepare_account() {
     fi
     useradd -m -d "$user_home" -g dinstall -s /bin/bash dmdba
     made_user=1
+    if [[ -n $new_user_home ]]; then
+      new_home_id=$(object_identity "$new_user_home") || die '无法核对新建的账户主目录'
+    fi
   fi
-  [[ $(id -gn dmdba) == dinstall && $(id -u dmdba) != 0 ]] || die "请核对 dmdba 账户和主组 dinstall"
+  check_dmdba
   if [[ " $(id -Gn dmdba) " != *" dmdba "* ]]; then
-    [[ ! -e $registry/auth-group ]] || die "共享认证组成员已发生变化，请核对 dmdba 账户"
     if ! getent group dmdba >/dev/null; then
       groupadd dmdba
       made_auth_group=1
@@ -34,13 +48,14 @@ prepare_account() {
 }
 
 make_parents() {
-  local directory=$1
+  local directory=$1 identity
 
   [[ ! -d $directory ]] || return 0
   make_parents "$(dirname -- "$directory")"
   mkdir -- "$directory"
   # 新目录放在队首，回退时先移除子目录，再用 rmdir 清理空的父目录。
-  parent_dirs=("$directory" ${parent_dirs[@]+"${parent_dirs[@]}"})
+  identity=$(object_identity "$directory")
+  parent_dirs=("$identity $directory" ${parent_dirs[@]+"${parent_dirs[@]}"})
 }
 
 make_install_dir() {
@@ -48,7 +63,7 @@ make_install_dir() {
 
   make_parents "$(dirname -- "$directory")"
   mkdir -m 0750 -- "$directory"
-  identity=$(stat -c '%d:%i' -- "$directory")
+  identity=$(object_identity "$directory")
   owned_dirs=("$identity $directory" ${owned_dirs[@]+"${owned_dirs[@]}"})
   chown dmdba:dinstall "$directory"
 }
@@ -56,16 +71,14 @@ make_install_dir() {
 prepare_directories() {
   local target
 
-  home=$(realpath -m -- "$DM_INSTALL_DIR")
-  data=$(realpath -m -- "$DM_DATA_DIR")
-  [[ $home != "$data" ]] || die "软件目录与数据目录须不同"
+  [[ $(realpath -m -- "$DM_INSTALL_DIR") == "$home" &&
+     $(realpath -m -- "$DM_DATA_DIR") == "$data" ]] || die '安装路径在预检后发生变化'
   for target in "$home" "$data" "$credentials"; do
     [[ ! -e $target && ! -L $target ]] || die "路径已存在，请核对已有安装：$target"
   done
   cd /
   runuser -u dmdba -- test -x "$media" || die "dmdba 无法执行安装介质，请检查挂载选项和目录权限"
 
-  [[ $home != "$data/"* ]] || die "软件目录不能位于实例数据目录内"
   make_install_dir "$home"
   if [[ $data != "$home/"* ]]; then
     make_install_dir "$data"

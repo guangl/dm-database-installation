@@ -68,14 +68,18 @@ open_install_log() {
   fi
 }
 
+valid_port() {
+  local pattern='^[1-9][0-9]{0,4}$'
+  [[ $1 =~ $pattern ]] && (( $1 <= 65535 ))
+}
+
 validate_settings() {
-  local valid_name valid_port valid_log
+  local valid_name valid_log
 
   [[ $# -le 1 ]] || die "用法：$script_name [--check] [--force] [DMInstall.bin 或 ISO 路径]"
   valid_name='^[A-Za-z][A-Za-z0-9_]{0,31}$'
-  valid_port='^[1-9][0-9]{0,4}$'
   [[ $DB_NAME =~ $valid_name && $INSTANCE_NAME =~ $valid_name ]] || die "库名和实例名须以字母开头，只含字母、数字、下划线，最多 32 字符"
-  [[ $PORT_NUM =~ $valid_port ]] && (( PORT_NUM <= 65535 )) || die "端口应为 1–65535"
+  valid_port "$PORT_NUM" || die "端口应为 1–65535"
   # 建库时会把该值写入 dminit 控制文件。本脚本只接受 0（GB18030）和 1（UTF-8）。
   [[ $CHARSET == [01] ]] || die "CHARSET 仅支持 0（GB18030）或 1（UTF-8）"
   [[ $AUTO_ADJ_PARA == [01] ]] || die "AUTO_ADJ_PARA 应为 0 或 1"

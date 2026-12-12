@@ -1,5 +1,5 @@
 check_profile() {
-  [[ -f $record/restore-profile ]] || return 0
+  [[ -f $record/restore-profile && ! -f $record/profile-restored ]] || return 0
   local profile=$account_home/.bash_profile current=absent original=absent installed=absent
   profile_restored=0
   if (( has_profile_backup )); then
@@ -22,7 +22,7 @@ check_profile() {
 }
 
 restore_profile() {
-  [[ -f $record/restore-profile ]] || return 0
+  [[ -f $record/restore-profile && ! -f $record/profile-restored ]] || return 0
   check_profile
   if (( ! profile_restored )); then
     : > "$record/restoring-profile"
@@ -32,5 +32,9 @@ restore_profile() {
       runuser -u dmdba -- rm -f -- "$account_home/.bash_profile"
     fi
   fi
-  rm -- "$record/restore-profile"
+  if [[ -f $record/version ]]; then
+    : > "$record/profile-restored"
+  else
+    rm -- "$record/restore-profile"
+  fi
 }
