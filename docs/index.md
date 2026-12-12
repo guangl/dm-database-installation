@@ -26,9 +26,11 @@ curl -fsSL https://raw.githubusercontent.com/guangl/dm-database-installation/mai
 
 在线安装及预检读取 GitHub 上的安装包目录，使用 curl 获取制表符分隔的 Linux 介质索引，用系统 awk 匹配 CPU 和发行版。需要到 GitHub 和 download.dameng.com 的 HTTPS 连接（目录优先从 raw.githubusercontent.com 读取，超时或访问失败时改从 api.github.com 读取同一份文件）。每次运行只查询 GitHub 快照，并向所选文件地址核对大小。本地介质模式跳过在线选包。
 
-GitHub Action 每天北京时间 **03:17** 同步达梦下载页当前列出的 DM8 原生安装包，覆盖各 CPU 和操作系统组合。目录中的 `platform` 和 `os` 保留官网展示名。安装脚本根据 CPU 与 `os_release` 选包：其中 `id` 对应系统 ID，`version_id` 是介质针对的版本，`service_pack` 是补丁标识。Windows 和无法从包名或官网系统名确认 Linux 目标的条目为 `null`。脚本从主机的 `/etc/os-release` 读取 ID 和版本，再按下文的发行版规则匹配。供本脚本安装的条目限于匹配的 DM8 Linux 版本。全部解析成功后才发布，链接有变化时保留 Git 提交记录。可手动运行工作流刷新。[安装包目录 JSON](https://github.com/guangl/dm-database-installation/blob/media-catalog/catalog.json) · [同步记录](https://github.com/guangl/dm-database-installation/actions/workflows/media-catalog.yml)
+GitHub Action 每天北京时间 **03:17** 同步达梦下载页当前列出的 DM8 原生安装包，覆盖各 CPU 和操作系统组合。目录中的 `platform` 和 `os` 保留官网展示名。安装脚本根据 CPU 与 `os_release` 选包：其中 `id` 对应系统 ID，`version_id` 是介质针对的版本，`service_pack` 是补丁标识。Windows 和无法从包名或官网系统名确认 Linux 目标的条目为 `null`。脚本从主机的 `/etc/os-release` 读取 ID 和版本，再按下文的发行版规则匹配。供本脚本安装的条目限于匹配的 DM8 Linux 版本。同步任务在发布前检查 Linux 索引。索引为空、同一 CPU 与系统组合重复或下载地址不符合规则时，保留原目录。可手动运行工作流刷新。[安装包目录 JSON](https://github.com/guangl/dm-database-installation/blob/media-catalog/catalog.json) · [同步记录](https://github.com/guangl/dm-database-installation/actions/workflows/media-catalog.yml)
 
-在线安装 ZIP 时，脚本从同一 GitHub 仓库下载当前 CPU 对应的静态解包工具（约 2.3 MiB），用 GNU coreutils 的 sha256sum 核对脚本固定的 SHA256 后在 DM_INSTALL_TMPDIR 中执行，结束时一并清理。该目录需要允许执行文件。在线预检和直接使用 ISO 或 BIN 均跳过工具下载。脚本会从官方 ZIP 解出唯一的 ISO 或 DMInstall.bin，有随包 SHA256 时会校验。下载使用 DM_INSTALL_TMPDIR，下载前按包大小检查空间，解包前按包中载荷的实际大小复查。[达梦开发版下载](https://eco.dameng.com/download/)
+安装前检查所需的系统命令。缺少命令时，Debian 和 Ubuntu 使用 `apt`，CentOS 优先使用 `yum`，RHEL 和 openEuler 优先使用 `dnf`，Arch 使用 `pacman`，统信 UOS 和银河麒麟按系统上可用的包管理器安装。已有命令直接复用，缺少的同一软件包只安装一次。使用 `--check` 时，脚本仅报告缺少的命令和对应软件包。目标机器须已运行 systemd。
+
+在线模式需要 `curl`，在线 ZIP 介质需要 `unzip`，挂载 ISO 需要 `mount`、`umount` 和 `mountpoint`。在线 ZIP 的预检可以检查 `unzip`，包内介质类型在实际下载后确定。如果解出 ISO，脚本还会检查挂载命令。脚本从官方 ZIP 解出唯一的 ISO 或 DMInstall.bin，有随包 SHA256 时会校验。`DM_INSTALL_TMPDIR` 指向的绝对路径及其上级目录需允许 `dmdba` 穿过。脚本在其中为达梦安装程序创建归 `dmdba` 所有的私有临时目录，并在退出时清理。下载使用 DM_INSTALL_TMPDIR，下载前按包大小检查空间，解包前按包内载荷大小复查。[达梦开发版下载](https://eco.dameng.com/download/)
 
 **已有本地介质时**，在项目目录中可直接向脚本传入 ISO 或 DMInstall.bin。ISO 会被只读挂载，安装结束或可处理的失败退出时自动卸载；通过 loop 设备挂载 ISO 后，可直接传入其中的 BIN，脚本会从原始 ISO 路径中提取文件名。两种形式均支持 Bash、Zsh 和 `--check`。
 
@@ -93,6 +95,8 @@ sudo env DM_INSTALL_DIR=/opt/dm8_v2 INSTANCE_NAME=APP02 PORT_NUM=5528 \
 
 单独的 BIN 如无法识别发行包，请同时设置 `DM_MEDIA_NAME`。附加实例各自使用独立的软件、数据、systemd 实例服务和凭据文件，例如 `/root/dm8-initial-passwords-APP02`。账户、共享配置和 `DmAPService` 由首个安装管理，请保留它的完整安装记录。
 
+附加实例安装前，脚本核对主实例登记的账户、组和每个实例的 `dm.ini`。每份配置中的 `INSTANCE_NAME` 和 `PORT_NUM` 都必须唯一，实例名须与记录一致，端口须在 1–65535 内。停用的实例仍会占用已配置的端口。建库后也会复核新实例名和端口，匹配后再注册实例服务。
+
 ## 初始密码和回退
 
 每次以 root 实际安装都会生成独立日志 `/var/log/dm8-install-YYYYMMDD-XXXXXXXX.log`，终端会打印确切路径。实际安装时，终端只显示关键阶段、结果和故障提示。完整预检、安装程序和回退输出写入日志；服务就绪并完成初始密码设置后，还会写入 `SYSDBA=...` 和 `SYSAUDITOR=...` 两行明文初始密码。日志由 root 持有，权限为 `0600`，改密后仍保留安装时的值。排障时请只分享已脱敏的片段。`--check` 仅向终端输出。
@@ -104,11 +108,11 @@ sudo cat /root/dm8-initial-passwords
 systemctl status DmServiceDMSERVER.service
 ```
 
-命令失败或收到 HUP、INT、TERM 时，脚本尝试先注销本次注册的服务，再清理本次创建的目录、账户、组和凭据。同名实例、冲突端口或已存在的目标路径会在预检时报告。若服务无法注销或目录标识改变，脚本保留相关资源并报告错误。断电及 SIGKILL 不能触发退出回退。
+命令失败或收到 HUP、INT、TERM 时，脚本尝试先注销本次注册的服务，再清理本次创建的目录、账户、组和凭据。同名实例、冲突端口或已存在的目标路径会在预检时报告。回退时只移除空的父目录和新建账户主目录。如果目录中还有文件，脚本会保留它们，删除本次创建的账户后请核对文件归属。若服务无法注销或目录标识改变，脚本保留相关资源并报告错误。断电及 SIGKILL 不能触发退出回退。
 
 ## 开发机资源预检
 
-`--check` 还会检查安装记录、达梦系统配置、同名服务和 TCP 监听端口。普通用户无法核对的项目会显示“未检查”，可用 root 身份重新预检。正式安装会在取得安装锁后复查冲突。
+`--check` 还会检查安装记录、初始凭据路径、达梦系统配置、同名服务和 TCP 监听端口。普通用户无法核对的项目会显示“未检查”，可用 root 身份重新预检。正式安装会在取得安装锁后复查冲突。
 
 安装和 `--check` 均在写入前检查资源，并输出实测值和所需值。开发机 CPU 核数、可用内存或磁盘预算低于门槛时，可用 `--force` 将这些不足降为警告并继续安装。平台与介质匹配、已有实例保护以及失败回退仍然生效。实际空间耗尽或数据库启动失败仍会导致安装失败。
 
@@ -148,7 +152,9 @@ sudo bash uninstall-dameng-dm8-standalone-linux.sh --yes
 
 **卸载前请备份软件和数据目录中的所有文件。** 这两个目录会连同内容一起删除。安装时创建的父目录和 `dmdba` 主目录仅在清空后移除，其他文件会保留。脚本仍会删除本次安装创建的账户和组，请核对保留文件的所有权。卸载中断后可重新执行原命令。只要 `dm.ini` 仍存在，就必须且只能有一项与安装记录匹配的 `INSTANCE_NAME`，重复配置也会导致卸载中止。
 
-停服后，脚本会再次核对实例、安装记录、文件和登录配置。复核失败时保留服务注册和数据库文件，服务可能已停止。恢复 `.bash_profile` 前，脚本先在主目录内解包备份，成功后再原子替换。若重试时发现手动修改的配置，脚本会停止并保留该文件。
+停服后，脚本会复核实例、安装记录、账户、组、文件和登录配置，再确认服务已停止、启动路径和单元文件未变，且没有其他服务依赖本次安装。这一步失败时保留服务注册和数据库文件，服务可能已停止。恢复 `.bash_profile` 前，脚本先在主目录内解包备份，成功后再原子替换。若重试时发现手动修改的配置，脚本会停止并保留该文件。
+
+新版安装记录会校验账户、组和登录配置的归属标记。卸载器仍可读取原有的校验记录。请使用配套或更新版本的卸载脚本，并保留安装记录直到卸载完成。
 
 旧版安装缺少归属记录时，卸载器会在停服前退出。[查看旧版手动卸载说明](https://github.com/guangl/dm-database-installation/blob/main/README.md#卸载单个实例或清空开发机)
 
