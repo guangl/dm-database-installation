@@ -10,6 +10,7 @@ on:
       - tests/**
       - install-dameng-dm8-standalone-linux.sh
       - uninstall-dameng-dm8-standalone-linux.sh
+      - docs/assets/handbook.js
   schedule:
     - cron: '17 19 * * *' # 北京时间 03:17
   workflow_dispatch:
@@ -21,20 +22,19 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-      - name: 核对单文件脚本与源码一致
-        run: LC_ALL=C ruby scripts/build.rb --check
-      - name: 验证最小命令环境下的安装流程
-        if: github.event_name == 'pull_request'
+      - uses: actions/setup-node@v6
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        with:
+          node-version: 24
+      - name: 测试并检查每个脚本的行覆盖率至少达到 95%
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y zsh ruby-minitest ruby-rexml zip unzip
-          for script in *-dameng-dm8-standalone-linux.sh; do
-            bash -n "$script"
-            zsh -n "$script"
-          done
-          /usr/bin/ruby tests/test_catalog.rb
-          /usr/bin/ruby tests/test_uninstaller.rb
-          /usr/bin/ruby tests/test_installer.rb
+          sudo apt-get install -y zsh ruby-minitest ruby-rexml zip unzip python3-venv
+          python3 -m venv "$RUNNER_TEMP/coverage"
+          source "$RUNNER_TEMP/coverage/bin/activate"
+          python3 -m pip install -r tests/requirements.txt
+          bash tests/coverage.sh
       - name: 获取官方目录和安装包链接
         if: github.event_name != 'pull_request'
         run: |

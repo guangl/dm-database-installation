@@ -165,19 +165,39 @@ sudo bash uninstall-dameng-dm8-standalone-linux.sh --yes
 
 ## 修改和验证脚本
 
-源文件按职责放在 `src/install/`、`src/uninstall/` 和 `src/shared/`。两条执行流程分别从各自的 `main.sh` 开始。共享模块负责安装记录、目录身份、服务归属和登录配置恢复。
+[源文件](src/README.md)按职责放在 `src/install/`、`src/uninstall/` 和 `src/shared/`。两条执行流程分别从各自的 `main.sh` 开始。共享模块负责安装记录、目录身份、服务归属和登录配置恢复。
 
 修改源文件后执行下列命令，并将根目录中重新生成的脚本一起提交。目标机只需要对应的单文件脚本，无需 Ruby 或源码目录。
 
 ```bash
-ruby scripts/build.rb
-ruby scripts/build.rb --check
-ruby tests/test_catalog.rb
-ruby tests/test_installer.rb
-ruby tests/test_uninstaller.rb
+make build
+make check
+make test
 ```
 
-测试使用临时目录和模拟的系统命令，无需 root。开发机需有 Bash、Zsh、GNU coreutils、zip、unzip 和可加载 Minitest、REXML 的 Ruby。测试覆盖管道输入、选包、安装、回退、多实例共存及卸载重试。真实介质建库和 systemd 服务仍需在独立的 Linux 开发机上验收。
+测试使用临时目录和模拟的系统命令，无需 root。开发机需有 Make、tar、Bash、Zsh、GNU coreutils、zip、unzip 和可加载 Minitest、REXML 的 Ruby。测试覆盖管道输入、选包、安装、回退、多实例共存及卸载重试。真实介质建库和 systemd 服务仍需在独立的 Linux 开发机上验收。
+
+## 运行测试和检查覆盖率
+
+在 Linux 开发机准备 Bash、Zsh、GNU coreutils、zip、unzip、Ruby（含 minitest 和 rexml）、Python 3.11 以上及 Node.js 24 以上。以下命令使用临时虚拟环境安装测试依赖。
+
+```bash
+(
+  set -e
+  env_dir=$(mktemp -d)
+  trap 'rm -rf -- "$env_dir"' EXIT
+  python3 -m venv "$env_dir"
+  source "$env_dir/bin/activate"
+  python3 -m pip install -r tests/requirements.txt
+  bash tests/coverage.sh
+)
+```
+
+每个文件的行覆盖率均须达到 **95%**。缺少覆盖数据、测试失败或任一文件低于门槛时，命令返回非零退出码。PR 和触发目录同步工作流的 main 推送会执行同一检查。
+
+- 安装和卸载脚本用 Tree-sitter 识别命令、赋值、条件测试及循环等语句的起始行，用 Bash DEBUG 记录实际执行的行号。同一行的多个命令只计一次。多行命令的解释器行号与起始行不一致时，可能计为未覆盖。内嵌 SQL、AWK 和子脚本不单独计行。Zsh 另跑功能测试。
+- 目录同步脚本用 Ruby Coverage 检查 CLI，使用本地模拟的下载目录。手册脚本用 Node.js 的测试覆盖率检查，通过模拟 DOM 验证交互。
+- 行覆盖率不表示所有分支都已验证。测试模拟 Linux 主机、systemd 和安装介质，真实系统的安装卸载仍需单独验证。
 
 ## 使用许可与第三方软件
 

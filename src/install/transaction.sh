@@ -25,10 +25,10 @@ rollback_install() {
   # 清理临时资源或注销服务失败时保留文件和账户，供人工核查。
   (( ! failed )) || return 1
   if (( root_started )); then rm -f -- "$svc_config" || return 1; fi
-  for entry in "${owned_dirs[@]}"; do
+  for entry in ${owned_dirs[@]+"${owned_dirs[@]}"}; do
     remove_object tree "${entry%% *}" "${entry#* }" || return 1
   done
-  for entry in "${parent_dirs[@]}"; do
+  for entry in ${parent_dirs[@]+"${parent_dirs[@]}"}; do
     remove_object empty "${entry%% *}" "${entry#* }" || return 1
   done
   if (( made_record )) && [[ -f $record/restore-profile ]]; then

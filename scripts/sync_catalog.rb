@@ -87,12 +87,16 @@ module Catalog
     raise 'Empty native DM8 catalog' if entries.empty?
     entries.sort_by { |row| row.values_at(:version, :platform, :cpu, :os) }
   end
+
+  def write(rows, json_path, index_path = nil)
+    index = linux_index(rows) if index_path
+    File.write(json_path, JSON.pretty_generate(rows) + "\n")
+    File.write(index_path, index) if index_path
+  end
 end
 
 if $PROGRAM_NAME == __FILE__
   rows = Catalog.rows
-  index = Catalog.linux_index(rows) if ARGV[1]
-  File.write(ARGV.fetch(0), JSON.pretty_generate(rows) + "\n")
-  File.write(ARGV.fetch(1), index) if ARGV[1]
+  Catalog.write(rows, ARGV.fetch(0), ARGV[1])
   puts "Resolved #{rows.size} official database package links"
 end
