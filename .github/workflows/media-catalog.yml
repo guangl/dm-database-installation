@@ -19,13 +19,15 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-      - name: 验证最小命令环境下的安装流程
+      - name: 检查分发脚本并运行离线测试
         if: github.event_name == 'pull_request'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y zsh ruby-minitest ruby-rexml zip unzip
-          /usr/bin/ruby tests/test_uninstaller.rb
-          /usr/bin/ruby tests/test_installer.rb
+          make test RUBY=/usr/bin/ruby
+      - name: 检查分发脚本与源码一致
+        if: github.event_name == 'push'
+        run: ruby scripts/build.rb --check
       - name: 获取官方目录和安装包链接
         if: github.event_name != 'pull_request'
         run: |

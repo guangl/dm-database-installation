@@ -1,43 +1,9 @@
-require 'minitest/autorun'
-require 'tmpdir'
-require 'open3'
-require 'fileutils'
-require 'digest'
+# frozen_string_literal: true
+
+require_relative 'support/simulated_host'
 
 class UninstallerTest < Minitest::Test
-  SCRIPT = File.read(File.expand_path('../uninstall-dameng-dm8-standalone-linux.sh', __dir__))
-  HOST = <<~'SH'
-    uname() { echo Linux; }
-    realpath() { command "$REALPATH" "$@"; }
-    stat() {
-      if [[ $2 == '%u:%a' ]]; then echo 0:700; else command "$STAT" "$@"; fi
-    }
-    rm() { command "$RM" "$@"; }
-    getent() {
-      case $1 in
-        passwd) echo 'dmdba:x:123:123::/home/dmdba:/bin/bash';;
-        group) echo 'dinstall:x:123:';;
-      esac
-    }
-    id() { echo 123; }
-    flock() { [[ $scenario != locked ]]; }
-    runuser() { shift 3; "$@"; }
-    systemctl() {
-      case $1 in
-        list-unit-files) echo 'DmServiceAPP.service enabled';;
-        list-units) if [[ $scenario == shared ]]; then echo 'DmServiceOTHER.service loaded'; fi;;
-        show)
-          case $3 in
-            LoadState) if [[ -e $root/$4 ]]; then echo LoadState=loaded; else echo LoadState=not-found; return 4; fi;;
-            FragmentPath) echo "FragmentPath=$root/$4";;
-            ExecStart) echo "ExecStart={ path=${DM_INSTALL_DIR}/bin/${4%.service} ; ... }";;
-          esac;;
-        stop) echo "$2" >> "$root/stops"; [[ $scenario != stuck ]];;
-        disable|daemon-reload) :;;
-        *) return 1;;
-      esac
-    }
-  SH
+  SHELL = 'bash'
 
   def setup
     @root = File.realpath(Dir.mktmpdir)
@@ -49,22 +15,26 @@ class UninstallerTest < Minitest::Test
     FileUtils.touch([File.join(@home, 'bin/dmserver'), *%w[DmServiceAPP.service DmAPService.service].map { |n| File.join(@root, n) }])
     @record = File.join(@root, 'record')
     Dir.mkdir(@record, 0700)
-    File.write(File.join(@record, 'layout'), ['APP', 'MYDB', @home, File.dirname(@data), '/home/dmdba', ''].join("\0"))
-    File.write(File.join(@record, 'account'), "dmdba:x:123:123::/home/dmdba:/bin/bash\n")
-    File.write(File.join(@record, 'gid'), "123\n")
+    @env = SimulatedHost.environment(@root, @home, 'ok').merge('DM_INSTALL_DIR' => @home,
+                                                               'INSTANCE_NAME' => 'APP', 'DB_NAME' => 'MYDB')
+    %w[user group mountinfo].each { |name| FileUtils.touch(File.join(@root, name)) }
+    File.write(File.join(@record, 'account'), "dmdba:x:1200:1200::#{@root}/dmdba:/bin/bash\n")
+    File.write(File.join(@record, 'gid'), "1200\n")
     write_objects
-    FileUtils.touch(File.join(@root, 'mountinfo'))
-    @script = SCRIPT.sub('set -euo', HOST + "\nset -euo").sub('EUID == 0', '1')
-                    .gsub('/run/lock', '"$root"').gsub('/var/lib/dm8-standalone-install', '"$root/record"')
-                    .gsub('/proc/self/mountinfo', '"$root/mountinfo"').sub('/usr/lib/systemd/system/$name', '$root/$name')
   end
 
   def write_objects
+    layout = ['APP', 'MYDB', @home, File.dirname(@data), File.join(@root, 'dmdba'), '']
+    File.binwrite(File.join(@record, 'layout'), layout.join("\0"))
     entries = [@home, File.dirname(@data)].map do |path|
       st = File.stat(path)
       ['tree', "#{st.dev}:#{st.ino}", path, ''].join("\0")
     end
     File.binwrite(File.join(@record, 'objects'), entries.join)
+    write_checksums
+  end
+
+  def write_checksums
     sums = %w[layout objects account gid].map { |f| "#{Digest::SHA256.file(File.join(@record, f))}  #{f}\n" }
     File.write(File.join(@record, 'complete'), sums.join)
   end
@@ -73,13 +43,18 @@ class UninstallerTest < Minitest::Test
     FileUtils.remove_entry(@root)
   end
 
-  def invoke(scenario, *args)
-    env = {'root' => @root, 'DM_INSTALL_DIR' => @home, 'DM_DATA_DIR' => File.dirname(@data),
-           'INSTANCE_NAME' => 'APP', 'DB_NAME' => 'MYDB', 'scenario' => scenario}
-    %w[stat realpath rm].each do |name|
-      env[name.upcase] = ENV.fetch('PATH').split(':').map { |dir| File.join(dir, "g#{name}") }.find { |p| File.executable?(p) } || name
-    end
-    Open3.capture2e(env, 'bash', '-s', '--', *args, stdin_data: @script)
+  def invoke(scenario, *args, **options)
+    env = @env.merge('SCENARIO' => scenario, 'DM_DATA_DIR' => File.dirname(@data))
+    SimulatedHost.uninstall(env, *args, shell: self.class::SHELL, **options)
+  end
+
+  def test_truncated_pipe_does_not_begin_removal
+    script = SimulatedHost.truncate(SimulatedHost::UNINSTALLER)
+    _, status = invoke('ok', '--yes', script: script)
+    refute status.success?
+    %w[lock stops record/removing].each { |path| refute File.exist?(File.join(@root, path)) }
+    assert File.file?(File.join(@record, 'complete'))
+    assert_equal 'database', File.read(File.join(@data, 'SYSTEM.DBF'))
   end
 
   def test_preview_and_remove
@@ -98,7 +73,6 @@ class UninstallerTest < Minitest::Test
     FileUtils.mkdir_p(File.dirname(nested))
     FileUtils.mv(@data, nested)
     @data = nested
-    File.binwrite(File.join(@record, 'layout'), ['APP', 'MYDB', @home, File.dirname(nested), '/home/dmdba', ''].join("\0"))
     write_objects
     File.unlink(File.join(@root, 'DmServiceAPP.service'))
     output, status = invoke('ok', '--yes')
@@ -128,6 +102,16 @@ class UninstallerTest < Minitest::Test
     refute File.exist?(File.join(@root, 'stops'))
   end
 
+  def test_missing_account_home_refused_even_with_matching_checksums
+    File.binwrite(File.join(@record, 'layout'), ['APP', 'MYDB', @home, File.dirname(@data), ''].join("\0"))
+    write_checksums
+    output, status = invoke('ok', '--yes')
+    refute status.success?
+    assert_includes output, '安装布局不完整'
+    refute File.exist?(File.join(@root, 'stops'))
+    refute File.exist?(File.join(@record, 'removing'))
+  end
+
   def test_retry_after_partial_removal
     FileUtils.touch(File.join(@record, 'removing'))
     File.unlink(File.join(@root, 'DmServiceAPP.service'))
@@ -153,4 +137,8 @@ class UninstallerTest < Minitest::Test
     assert File.exist?(File.join(@root, 'DmServiceAPP.service'))
     assert File.exist?(File.join(@home, 'bin/dmserver'))
   end
+end
+
+class ZshUninstallerTest < UninstallerTest
+  SHELL = 'zsh'
 end
