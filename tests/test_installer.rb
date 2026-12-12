@@ -1,3 +1,4 @@
+require_relative 'trace'
 require 'minitest/autorun'
 require 'tmpdir'
 require 'fileutils'
@@ -215,7 +216,7 @@ class InstallerTest < Minitest::Test
     when 'check_missing_mount'
       host << "\nunset -f mount umount\n"
     end
-    entry = host + "\n" + SCRIPT.gsub(Regexp.union(PATHS.keys)) { |path| File.join(@root, PATHS.fetch(path)) }
+    entry = Trace.script(host, SCRIPT, 'installer', shell).gsub(Regexp.union(PATHS.keys)) { |path| File.join(@root, PATHS.fetch(path)) }
     entry = entry.gsub('(( EUID == 0 ))', 'true').sub('  PATH="$PATH:/usr/sbin:/sbin"', '  :')
       File.write('test-entry', entry)
     args = []
@@ -250,7 +251,7 @@ class InstallerTest < Minitest::Test
         esac
       }
     SH
-    File.write('test-uninstall', HOST + "\n" + systemd + script)
+    File.write('test-uninstall', Trace.script(HOST + "\n" + systemd, script, 'uninstaller'))
     Open3.capture2e(env, 'bash', 'test-uninstall', option, unsetenv_others: true)
   end
 
@@ -274,6 +275,11 @@ class InstallerTest < Minitest::Test
             refute status.success?
             assert_includes out, '路径已存在'
           end
+          overlap = File.join(@home, 'nested')
+          out, status = Open3.capture2e(second.merge('DM_INSTALL_DIR' => overlap), *command)
+          refute status.success?
+          assert_includes out, '目标目录与已有实例重叠'
+          refute File.exist?(overlap)
           out, status = Open3.capture2e(second.merge('PORT_NUM' => '5236'), *command)
           refute status.success?
           assert_includes out, '已分配'

@@ -1,3 +1,4 @@
+require_relative 'trace'
 require 'minitest/autorun'
 require 'tmpdir'
 require 'open3'
@@ -17,7 +18,8 @@ class UninstallerTest < Minitest::Test
     getent() {
       case $1 in
         passwd) echo 'dmdba:x:123:123::/home/dmdba:/bin/bash';;
-        group) echo 'dinstall:x:123:';;
+        group)
+          if [[ $scenario == other_member ]]; then echo 'dinstall:x:123:other'; else echo 'dinstall:x:123:'; fi ;;
       esac
     }
     id() { echo 123; }
@@ -30,7 +32,8 @@ class UninstallerTest < Minitest::Test
         show)
           case $3 in
             LoadState) if [[ -e $root/$4 ]]; then echo LoadState=loaded; else echo LoadState=not-found; return 4; fi;;
-            FragmentPath) echo "FragmentPath=$root/$4";;
+            FragmentPath)
+              if [[ $scenario == foreign ]]; then echo "FragmentPath=/unknown/$4"; else echo "FragmentPath=$root/$4"; fi ;;
             ExecStart) echo "ExecStart={ path=${DM_INSTALL_DIR}/bin/${4%.service} ; ... }";;
           esac;;
         stop)
@@ -60,7 +63,7 @@ class UninstallerTest < Minitest::Test
     File.write(File.join(@record, 'gid'), "123\n")
     write_objects
     FileUtils.touch(File.join(@root, 'mountinfo'))
-    @script = SCRIPT.sub('set -euo', HOST + "\nset -euo").sub('EUID == 0', '1')
+    @script = Trace.script(HOST, SCRIPT, 'uninstaller').sub('EUID == 0', '1')
                     .gsub('/run/lock', '"$root"').gsub('/var/lib/dm8-standalone-install', '"$root/record"')
                     .gsub('/proc/self/mountinfo', '"$root/mountinfo"').sub('/usr/lib/systemd/system/$name', '$root/$name')
   end
@@ -92,6 +95,50 @@ class UninstallerTest < Minitest::Test
     env['MV'] = '/usr/bin/false' if scenario == 'move_failure'
     script = @script.sub('mv -fT', '"$MV" -fT')
     Open3.capture2e(env, 'bash', '-s', '--', *args, stdin_data: script)
+  end
+
+  def test_help_and_unknown_option
+    out, status = invoke('ok', '--help')
+    assert status.success?, out
+    assert_includes out, '--yes'
+    refute invoke('ok', '--force').last.success?
+    refute File.exist?(File.join(@root, 'stops'))
+  end
+
+  def test_foreign_unit_and_shared_group_block_removal
+    refute invoke('foreign', '--yes').last.success?
+    FileUtils.touch(File.join(@record, 'remove-group'))
+    out, status = invoke('other_member', '--yes')
+    refute status.success?
+    assert_includes out, '已有其他用户'
+    refute File.exist?(File.join(@root, 'stops'))
+  end
+
+  def test_secondary_dependency_blocks_removal
+    child = File.join(@record, 'APP.install')
+    Dir.mkdir(child, 0700)
+    Dir.children(@record).each { |name| File.rename(File.join(@record, name), File.join(child, name)) unless name == 'APP.install' }
+    out, status = invoke('shared', '--yes')
+    refute status.success?
+    assert_includes out, '其他服务依赖'
+    refute File.exist?(File.join(@root, 'stops'))
+  end
+
+  def test_truncated_layout_refused_before_stop
+    File.binwrite(File.join(@record, 'layout'), "APP\0MYDB\0")
+    write_objects
+    out, status = invoke('ok', '--yes')
+    refute status.success?
+    assert_includes out, '布局不完整'
+    refute File.exist?(File.join(@root, 'stops'))
+  end
+
+  def test_unknown_object_type
+    write_objects(File.join(@data, 'SYSTEM.DBF') => 'unknown')
+    out, status = invoke('ok', '--yes')
+    refute status.success?
+    assert_includes out, '无法识别安装记录'
+    refute File.exist?(File.join(@root, 'stops'))
   end
 
   def test_preview_and_remove

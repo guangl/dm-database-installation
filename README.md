@@ -159,6 +159,28 @@ sudo bash uninstall-dameng-dm8-standalone-linux.sh --yes
 
 `0` 表示当前模式成功，`1` 表示通用失败。安装阶段的 `129`、`130`、`143` 分别对应挂断、中断和终止信号；外部工具还可能返回自身的退出码。查看第一条具体报错，再核对回退结果。[退出码、Description 和排查示例](docs/exit-codes.md)
 
+## 运行测试和检查覆盖率
+
+在 Linux 开发机准备 Bash、Zsh、GNU coreutils、zip、unzip、Ruby（含 minitest 和 rexml）、Python 3.11 以上及 Node.js 24 以上。以下命令使用临时虚拟环境安装测试依赖。
+
+```bash
+(
+  set -e
+  env_dir=$(mktemp -d)
+  trap 'rm -rf -- "$env_dir"' EXIT
+  python3 -m venv "$env_dir"
+  source "$env_dir/bin/activate"
+  python3 -m pip install -r tests/requirements.txt
+  bash tests/coverage.sh
+)
+```
+
+每个文件的行覆盖率均须达到 **95%**。缺少覆盖数据、测试失败或任一文件低于门槛时，命令返回非零退出码。PR 和触发目录同步工作流的 main 推送会执行同一检查。
+
+- 安装和卸载脚本用 Tree-sitter 识别命令、赋值、条件测试及循环等语句的起始行，用 Bash DEBUG 记录实际执行的行号。同一行的多个命令只计一次。多行命令的解释器行号与起始行不一致时，可能计为未覆盖。内嵌 SQL、AWK 和子脚本不单独计行。Zsh 另跑功能测试。
+- 目录同步脚本用 Ruby Coverage 检查 CLI，使用本地模拟的下载目录。手册脚本用 Node.js 的测试覆盖率检查，通过模拟 DOM 验证交互。
+- 行覆盖率不表示所有分支都已验证。测试模拟 Linux 主机、systemd 和安装介质，真实系统的安装卸载仍需单独验证。
+
 ## 使用许可与第三方软件
 
 许可方为 guangl。脚本、测试和文档仅授权内部开发和联调使用，禁止生产使用及对外再分发。DM8 安装介质从达梦官方获取，其使用遵循达梦随产品提供的许可条款。[查看完整许可证](LICENSE)
