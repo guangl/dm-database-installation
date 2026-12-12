@@ -17,7 +17,7 @@ class PlatformTest < Minitest::Test
     systemctl() { return 1; }
     ss() { return 1; }
     sleep() { :; }
-    od() { "$OD" "$@"; }
+    od() { command "$OD" "$@"; }
     stat() { echo new-id; }
     realpath() { echo "$3"; }
   SH
