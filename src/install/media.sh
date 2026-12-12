@@ -38,9 +38,7 @@ extract_zip_media() {
   case $member$checksum in
     *[\*\?\[\\]*) die "ZIP 介质或校验文件包含 unzip 通配符" ;;
   esac
-  (( ${#payload_bytes} <= 19 )) &&
-    [[ ${#payload_bytes} != 19 || $payload_bytes < 4611686018427387905 ]] ||
-    die "异常的介质长度"
+  valid_media_size "$payload_bytes" || die "异常的介质长度"
 
   check_space "$(((payload_bytes + 1048575) / 1048576))"
   printf '正在解包并检查介质：%s\n' "$media_type" >&2

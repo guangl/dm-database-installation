@@ -22,7 +22,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: 核对单文件脚本与源码一致
-        run: ruby scripts/build.rb --check
+        run: LC_ALL=C ruby scripts/build.rb --check
       - name: 验证最小命令环境下的安装流程
         if: github.event_name == 'pull_request'
         run: |
@@ -32,6 +32,7 @@ jobs:
             bash -n "$script"
             zsh -n "$script"
           done
+          /usr/bin/ruby tests/test_catalog.rb
           /usr/bin/ruby tests/test_uninstaller.rb
           /usr/bin/ruby tests/test_installer.rb
       - name: 获取官方目录和安装包链接

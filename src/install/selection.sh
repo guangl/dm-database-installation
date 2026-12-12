@@ -65,6 +65,20 @@ resolve_download() {
     }'
 }
 
+# 在 shell 做字节数加法、向上取整前限制十进制输入范围。
+valid_media_size() {
+  local size_pattern='^[1-9][0-9]{0,18}$'
+  [[ $1 =~ $size_pattern ]] && [[ ${#1} != 19 || $1 < 4611686018427387905 ]]
+}
+
+download_size() {
+  # 代理建立隧道时可能有多组响应头。只读取最后一组中的唯一长度。
+  fetch --head "$1" | LC_ALL=C awk '
+    /^HTTP\// {count=0}
+    tolower($1)=="content-length:" {gsub(/\r/,"",$2); size=$2; count++}
+    END {if (count != 1) exit 1; print size}'
+}
+
 select_media() {
   local source_device
 
@@ -82,8 +96,8 @@ select_media() {
       DMInstall.bin) media_type=bin ;;
       *) die "未知的官方介质格式：$image" ;;
     esac
-    download_bytes=$(fetch --head "$url" | awk 'tolower($1)=="content-length:" {gsub(/\r/,"",$2); n=$2} END {print n}')
-    [[ $download_bytes =~ ^[1-9][0-9]*$ ]] || die "无法核实官方介质大小：$url"
+    download_bytes=$(download_size "$url") && valid_media_size "$download_bytes" ||
+      die "无法核实官方介质大小：$url"
     printf '官方介质：%s（%s 字节）\n' "$url" "$download_bytes"
   else
     media=$(realpath -- "$1") || die "找不到安装介质：$1"
@@ -142,6 +156,7 @@ check_media_platform() {
     case "$cpu/$chip" in
       x86_64/x86|x86_64/x64|aarch64/arm64|aarch64/aarch64|loongarch64/loongarch64) ;;
       aarch64/hwarm*|aarch64/ftarm*|loongarch64/loongarch5000)
+        ensure_dependencies "${util_core_package}:lscpu"
         cpu_details=$(LC_ALL=C lscpu)
         case $chip in
           hwarm) model='[Kk]unpeng|[Hh]i[Ss]ilicon' ;;

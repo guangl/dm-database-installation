@@ -4,6 +4,7 @@ require 'open3'
 
 module Catalog
   API = 'https://eco.dameng.com/eco-download-server/cpu/os/table'
+  LINUX_URL = %r{\Ahttps://download\.dameng\.com/eco/adapter/DM8/(?:[A-Za-z0-9._-]+/)*(?:[A-Za-z0-9._-]+\.(?i:iso|zip)|DMInstall\.bin)\z}
   module_function
 
   def request(endpoint)
@@ -16,24 +17,54 @@ module Catalog
   end
 
   def os_release(path, name)
-    match = path.match(/_(rh|centos|ubuntu|kylin|uos|debian|openeuler)([\d.]+)(?:_(sp\d+))?_64\.(?:zip|iso)\z/i)
+    match = path.match(/_(rh|centos|ubuntu|kylin|uos|debian|openeuler)(\d+(?:\.\d+)*)(?:_(sp\d+))?_64\.(?:zip|iso)\z/i)
     unless match
       label = name.downcase.gsub('统信 ', '').gsub('麒麟', 'kylin').delete(' ')
-      match = label.match(/\A(rhel|centos|ubuntu|kylin|uos|debian|openeuler)([\d.]+)(sp\d+)?\z/)
+      match = label.match(/\A(rhel|centos|ubuntu|kylin|uos|debian|openeuler)(\d+(?:\.\d+)*)(sp\d+)?\z/)
     end
     return unless match
     id, version, pack = match.captures
     {id: id.downcase.sub(/\Arh\z/, 'rhel'), version_id: version, service_pack: pack.to_s.downcase}
   end
 
+  # 与安装器的 TSV 匹配规则保持一致，拒绝无法唯一选包的快照。
   def linux_index(rows)
-    rows.map do |row|
+    entries = {}
+    rows.each do |row|
       target = row[:os_release]
       next unless target
-      fields = [row.fetch(:cpu), target.values_at(:id, :version_id, :service_pack).join, row.fetch(:url)]
-      raise 'Invalid index field' if fields.any? { |field| field.match?(/[[:cntrl:]]/) || field.empty? }
-      fields.join("\t") + "\n"
-    end.join
+
+      cpu = row.fetch(:cpu)
+      label = target.values_at(:id, :version_id, :service_pack).join
+      url = row.fetch(:url)
+      if [cpu, label].any? { |field| field.empty? || field.match?(/[[:cntrl:]]/) }
+        raise 'Invalid index field'
+      end
+      raise "Invalid Linux package URL: #{url}" unless LINUX_URL.match?(url) && !url.include?('..')
+
+      key = [cpu.downcase, label.downcase]
+      raise "Duplicate Linux target: #{cpu} / #{label}" if entries.key?(key)
+
+      entries[key] = "#{cpu}\t#{label}\t#{url}\n"
+    end
+    raise 'Empty Linux package index' if entries.empty?
+
+    entries.values.join
+  end
+
+  def resolve_package(group, cpu, system)
+    ids = [group.fetch('dbVersion'), cpu.fetch('cpuId'), system.fetch('id')].map(&:to_s)
+    raise "Invalid catalog ids: #{ids}" unless ids.all? { |id| id.match?(/\A\d+\z/) }
+
+    item = request("download/#{ids.join('/')}")
+    raise "Unexpected package for #{ids}" unless item.values_at('dmVersion', 'cpu', 'os').map(&:to_s) == ids
+
+    path = item.fetch('url')
+    raise "Unexpected download path: #{path}" unless path.start_with?('/eco/') && !path.split('/').include?('..')
+
+    name = system.fetch('name').strip
+    {version: group.fetch('dbVersionName'), platform: group.fetch('type'), cpu: cpu.fetch('cpuName').strip,
+     os: name, os_release: os_release(path, name), url: "https://download.dameng.com#{path}"}
   end
 
   def rows
@@ -50,17 +81,7 @@ module Catalog
       cpus.each do |cpu|
         systems = cpu.fetch('osInfos')
         raise "Missing OS list: #{cpu['cpuName']}" if systems.empty?
-        systems.each do |system|
-          ids = [group.fetch('dbVersion'), cpu.fetch('cpuId'), system.fetch('id')].map(&:to_s)
-          raise "Invalid catalog ids: #{ids}" unless ids.all? { |id| id.match?(/\A\d+\z/) }
-          item = request("download/#{ids.join('/')}")
-          raise "Unexpected package for #{ids}" unless item.values_at('dmVersion', 'cpu', 'os').map(&:to_s) == ids
-          path = item.fetch('url')
-          raise "Unexpected download path: #{path}" unless path.start_with?('/eco/') && !path.split('/').include?('..')
-          name = system.fetch('name').strip
-          entries << {version: version, platform: platform, cpu: cpu.fetch('cpuName').strip, os: name,
-                      os_release: os_release(path, name), url: "https://download.dameng.com#{path}"}
-        end
+        systems.each { |system| entries << resolve_package(group, cpu, system) }
       end
     end
     raise 'Empty native DM8 catalog' if entries.empty?
@@ -70,7 +91,8 @@ end
 
 if $PROGRAM_NAME == __FILE__
   rows = Catalog.rows
+  index = Catalog.linux_index(rows) if ARGV[1]
   File.write(ARGV.fetch(0), JSON.pretty_generate(rows) + "\n")
-  File.write(ARGV.fetch(1), Catalog.linux_index(rows)) if ARGV[1]
+  File.write(ARGV.fetch(1), index) if ARGV[1]
   puts "Resolved #{rows.size} official database package links"
 end

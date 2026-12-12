@@ -25,7 +25,13 @@ curl() {
     https://api.github.com/repos/guangl/dm-database-installation/contents/catalog.tsv*) cat "$ROOT/catalog";;
     https://download.dameng.com/*)
       case " $* " in
-        *" --head "*) printf 'content-length: %s\r\n' "$(wc -c < "$ROOT/archive" | tr -d ' ')";;
+        *" --head "*)
+          case $SCENARIO in
+            online_check_oversize) echo 'Content-Length: 18446744073709551616'; return ;;
+            online_check_conflict) echo 'Content-Length: 42' ;;
+            online_check) printf 'HTTP/1.1 200 Connection established\r\nContent-Length: 0\r\n\r\nHTTP/2 200\r\n' ;;
+          esac
+          printf 'content-length: %s\r\n' "$(wc -c < "$ROOT/archive" | tr -d ' ')";;
         *) while [[ $1 != -o ]]; do shift; done
            cp "$ROOT/archive" "$2";;
       esac ;;
@@ -44,6 +50,7 @@ uname() {
   case "$1" in -s) echo Linux;; -r) echo simulated;; -m) echo "$TEST_CPU";; esac
 }
 nproc() { echo "$TEST_CORES"; }
+lscpu() { echo "$TEST_CPU"; }
 findmnt() { echo /dev/simulated; }
 ss() { if [[ $SCENARIO == check_busy ]]; then echo LISTEN; fi; }
 flock() { :; }

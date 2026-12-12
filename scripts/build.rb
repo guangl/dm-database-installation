@@ -20,13 +20,13 @@ SOURCES.each do |command, modules|
   parts = modules.map do |mod|
     directory = mod.include?('/') ? 'src' : "src/#{command}"
     path = "#{directory}/#{mod}.sh"
-    "# #{path}\n#{File.read(File.join(ROOT, path))}"
+    "# #{path}\n#{File.read(File.join(ROOT, path), encoding: 'UTF-8')}"
   end
   script = "#!/usr/bin/env bash\n# 由 ruby scripts/build.rb 生成，请修改 src/ 中的源文件。\n" + parts.join("\n")
-  next if File.executable?(output) && File.read(output) == script
+  next if File.executable?(output) && File.read(output, encoding: 'UTF-8') == script
 
   if ARGV.empty?
-    File.write(output, script)
+    File.write(output, script, encoding: 'UTF-8')
     File.chmod(0o755, output)
   else
     stale << name

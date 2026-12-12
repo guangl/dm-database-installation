@@ -38,7 +38,9 @@ class InstallerTest < Minitest::Test
   }.freeze
   SUCCESS = %w[force_resources success auto_adj_enabled charset_gb18030 iso online online_bin online_direct_iso online_direct_bin
                online_debian online_arch online_arch_rh7 online_debian_centos online_no_hash online_debian_missing_unzip online_centos_missing_unzip online_arch_missing_unzip missing_commands].freeze
-  CHECKS = %w[check check_loop check_busy check_record check_service split_ok split_low online_check online_api_check check_missing_commands check_missing_mount online_check_missing_unzip].freeze
+  VALID_CHECKS = %w[check check_loop split_ok online_check online_api_check].freeze
+  CHECKS = (VALID_CHECKS + %w[check_busy check_record check_service split_low online_check_oversize online_check_conflict
+                              check_missing_commands check_missing_mount online_check_missing_unzip]).freeze
   FAILURES = %w[force_wrong_os invalid_charset wrong_os wrong_cpu low_cpu low_memory low_disk media_failure home_failure wrong_init_name wrong_init_port
                 sql_failure osauth_denied stuck iso_failure online_bad_hash online_package_failure online_two_payloads online_unmatched truncated_pipe].freeze
 
@@ -114,7 +116,7 @@ class InstallerTest < Minitest::Test
   end
 
   def verify_result(status, stdout, stderr)
-    assert_equal @success || (@checking && !%w[split_low check_busy check_record check_service check_missing_commands check_missing_mount online_check_missing_unzip].include?(@scenario)), status.success?, stderr
+    assert_equal @success || VALID_CHECKS.include?(@scenario), status.success?, stderr
     case @scenario
     when 'missing_commands', 'check_missing_commands'
       assert_includes stderr, '缺少命令 ss（软件包 iproute）'
@@ -123,6 +125,8 @@ class InstallerTest < Minitest::Test
     when 'check_missing_mount'
       assert_includes stderr, '缺少命令 mount（软件包 util-linux）'
       assert_includes stderr, '缺少命令 umount（软件包 util-linux）'
+    when 'online_check_conflict', 'online_check_oversize'
+      assert_includes stderr, '无法核实官方介质大小'
     when 'online_check_missing_unzip'
       assert_includes stderr, '缺少命令 unzip（软件包 unzip）'
     end

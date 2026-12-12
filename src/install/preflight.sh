@@ -7,6 +7,9 @@ preflight() {
   check_base_dependencies "$@"
   open_install_log
   detect_platform
+  if (( $# == 0 )) && [[ $cpu == aarch64 || $cpu == loongarch64 ]]; then
+    ensure_dependencies "${util_core_package}:lscpu"
+  fi
   select_media "$@"
   check_media_platform
   check_selected_media
