@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# 由 ruby scripts/build.rb 生成，请修改 src/ 中的源文件。
+# src/install/options.sh
 # 在使用 systemd 的全新 Linux 主机上部署一个 DM8 实例。
 # 本脚本仅适用于开发环境，禁止用于生产环境。
 # 整段解析完成后才执行，管道传输中断时不会开始安装。
@@ -88,6 +90,7 @@ validate_settings() {
   fi
 }
 
+# src/install/platform.sh
 read_os_release() {
   local release
 
@@ -226,6 +229,7 @@ check_mount_dependencies() {
   ensure_dependencies "${mount_package}:mount" "${mount_package}:umount" "${util_core_package}:mountpoint"
 }
 
+# src/install/selection.sh
 catalog=https://raw.githubusercontent.com/guangl/dm-database-installation/media-catalog/catalog.tsv
 
 fetch() {
@@ -422,6 +426,7 @@ check_selected_media() {
   printf '平台与介质匹配：%s\n' "$image"
 }
 
+# src/install/resources.sh
 resolve_directories() {
   local base_home
 
@@ -495,6 +500,7 @@ check_space() {
   fi
 }
 
+# src/install/preflight.sh
 preflight() {
   validate_settings "$@"
   read_os_release
@@ -519,10 +525,7 @@ preflight() {
   fi
 }
 
-xml_text() {
-  printf '%s' "$1" | sed 's/\&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'
-}
-
+# src/shared/systemd.sh
 unit_state() {
   local value
 
@@ -531,6 +534,7 @@ unit_state() {
   printf '%s' "${value#LoadState=}"
 }
 
+# src/install/target.sh
 incomplete_check() {
   if (( check_only && EUID != 0 )); then
     report "未检查：$1，请以 root 身份运行 --check 复核。"
@@ -621,14 +625,7 @@ check_install_target() {
   fi
 }
 
-generate_password() {
-  local random
-
-  random=$(od -An -tx1 -N16 /dev/urandom | tr -d '[:space:]') || return 1
-  [[ $random =~ ^[a-f0-9]{32}$ ]] || return 1
-  printf 'Dm8_%s' "$random"
-}
-
+# src/install/rollback.sh
 remove_unit() {
   local name=$1 state_after
 
@@ -661,6 +658,7 @@ cleanup_temporary_files() {
   return "$failed"
 }
 
+# src/shared/profile.sh
 # 以 dmdba 在同一文件系统解包，成功后再原子替换登录配置。
 restore_profile_archive() {
   runuser -u dmdba -- bash -c '
@@ -673,6 +671,15 @@ restore_profile_archive() {
     [[ -f $tmp/.bash_profile && ! -L $tmp/.bash_profile ]]
     mv -fT -- "$tmp/.bash_profile" .bash_profile
   ' bash "$1" < "$record/profile.tar"
+}
+
+# src/install/transaction.sh
+generate_password() {
+  local random
+
+  random=$(od -An -tx1 -N16 /dev/urandom | tr -d '[:space:]') || return 1
+  [[ $random =~ ^[a-f0-9]{32}$ ]] || return 1
+  printf 'Dm8_%s' "$random"
 }
 
 restore_saved_profile() {
@@ -810,6 +817,7 @@ begin_install() {
   trap 'exit 143' TERM
 }
 
+# src/install/media.sh
 extract_zip_media() {
   local archive=$media_dir/package listing selection member checksum payload_bytes actual_digest
   local -a zip_reader
@@ -910,6 +918,7 @@ prepare_media() {
   check_binary
 }
 
+# src/install/account.sh
 prepare_account() {
   local user_home spool dmdba_home
 
@@ -984,6 +993,7 @@ prepare_directories() {
   fi
 }
 
+# src/install/record.sh
 # 记录目录由 root 创建。文件路径以 NUL 分隔，卸载器不执行记录中的内容。
 begin_record() {
   local candidate parent
@@ -1069,6 +1079,11 @@ complete_record() {
   fi
 }
 
+# src/install/database.sh
+xml_text() {
+  printf '%s' "$1" | sed 's/\&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'
+}
+
 write_credentials() {
   (umask 077; set -C; : > "$credentials")
   made_credentials=1
@@ -1151,6 +1166,7 @@ ENV
   fi
 }
 
+# src/install/services.sh
 start_services() {
   stage='注册和启动服务'
   report "正在注册并启动 $unit"
@@ -1222,6 +1238,7 @@ SQL
   done
 }
 
+# src/install/main.sh
 report_install_target() {
   report '' '【安装目标】' \
     "  主机平台：$os_id${version:+ $version} / $cpu" \

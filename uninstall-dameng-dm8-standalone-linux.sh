@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# 由 ruby scripts/build.rb 生成，请修改 src/ 中的源文件。
+# src/uninstall/options.sh
 # 单机开发环境。整段输入解析完成后才执行，避免截断的下载开始停服。
 
 set -euo pipefail
@@ -28,11 +30,13 @@ parse_args() {
   (( $# <= 1 )) || die '只接受一个选项。'
 }
 
+# src/shared/record.sh
 verify_record() {
   [[ -f $record/complete ]] || die "安装记录不完整：$record"
   (cd -- "$record" && sha256sum --check --status complete) || die '安装记录校验失败'
 }
 
+# src/uninstall/record.sh
 read_record() {
   registry=/var/lib/dm8-standalone-install
   record=$registry
@@ -86,6 +90,7 @@ check_instance() {
   ' "$ini" || die '实例配置与安装记录不符，INSTANCE_NAME 必须唯一且匹配'
 }
 
+# src/uninstall/account.sh
 check_account() {
   local current saved gid
   saved=$(cat "$record/account")
@@ -118,6 +123,7 @@ check_account() {
   fi
 }
 
+# src/uninstall/services.sh
 check_shared_services() {
   local installed loaded other service start
 
@@ -200,6 +206,7 @@ remove_services() {
   done
 }
 
+# src/shared/objects.sh
 check_mounts() {
   local target=$1 id parent device root_name name rest
   while read -r id parent device root_name name rest; do
@@ -224,6 +231,7 @@ remove_object() (
   esac
 )
 
+# src/uninstall/objects.sh
 process_objects() {
   local action=$1 kind identity target label
   while IFS= read -r -d '' kind; do
@@ -253,6 +261,7 @@ process_objects() {
   done < "$record/objects"
 }
 
+# src/shared/profile.sh
 # 以 dmdba 在同一文件系统解包，成功后再原子替换登录配置。
 restore_profile_archive() {
   runuser -u dmdba -- bash -c '
@@ -267,6 +276,7 @@ restore_profile_archive() {
   ' bash "$1" < "$record/profile.tar"
 }
 
+# src/uninstall/profile.sh
 check_profile() {
   [[ -f $record/restore-profile ]] || return 0
   local profile=$account_home/.bash_profile current=absent original=absent installed=absent
@@ -304,6 +314,7 @@ restore_profile() {
   rm -- "$record/restore-profile"
 }
 
+# src/uninstall/main.sh
 main() {
   parse_args "$@"
   (( EUID == 0 )) || die '读取安装记录需要 root'
