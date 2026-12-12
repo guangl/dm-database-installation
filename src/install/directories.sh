@@ -1,0 +1,56 @@
+resolve_directories() {
+  local base_home
+
+  # 查询已登记或将由 useradd 使用的主目录，无需创建账户。
+  if getent passwd dmdba >/dev/null; then
+    planned_home=$(getent passwd dmdba | cut -d: -f6)
+  else
+    base_home=$(PATH="$PATH:/usr/sbin:/sbin" useradd -D | sed -n 's/^HOME=//p')
+    [[ $base_home == /* ]] || die "无法确定新用户主目录"
+    planned_home=$base_home/dmdba
+  fi
+  DM_INSTALL_DIR=${DM_INSTALL_DIR:-$planned_home/dmdbms}
+  DM_DATA_DIR=${DM_DATA_DIR:-$DM_INSTALL_DIR/data}
+  DM_INSTALL_TMPDIR=${DM_INSTALL_TMPDIR:-/tmp}
+  [[ -d $DM_INSTALL_TMPDIR ]] || die "安装临时目录不存在：$DM_INSTALL_TMPDIR"
+  export DM_INSTALL_TMPDIR
+}
+
+make_parents() {
+  local directory=$1
+
+  [[ ! -d $directory ]] || return 0
+  make_parents "$(dirname -- "$directory")"
+  mkdir -- "$directory"
+  # 新目录放在队首，回退时先移除子目录，再用 rmdir 清理空的父目录。
+  parent_dirs=("$directory" ${parent_dirs[@]+"${parent_dirs[@]}"})
+}
+
+make_install_dir() {
+  local directory=$1 identity
+
+  make_parents "$(dirname -- "$directory")"
+  mkdir -m 0750 -- "$directory"
+  identity=$(object_identity "$directory")
+  owned_dirs=("$identity $directory" ${owned_dirs[@]+"${owned_dirs[@]}"})
+  chown dmdba:dinstall "$directory"
+}
+
+prepare_directories() {
+  local target
+
+  home=$(realpath -m -- "$DM_INSTALL_DIR")
+  data=$(realpath -m -- "$DM_DATA_DIR")
+  [[ $home != "$data" ]] || die "软件目录与数据目录须不同"
+  for target in "$home" "$data" "$credentials"; do
+    [[ ! -e $target && ! -L $target ]] || die "路径已存在，请核对已有安装：$target"
+  done
+  cd /
+  runuser -u dmdba -- test -x "$media" || die "dmdba 无法执行安装介质，请检查挂载选项和目录权限"
+
+  [[ $home != "$data/"* ]] || die "软件目录不能位于实例数据目录内"
+  make_install_dir "$home"
+  if [[ $data != "$home/"* ]]; then
+    make_install_dir "$data"
+  fi
+}

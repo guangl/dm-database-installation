@@ -6,7 +6,7 @@ install_test_packages() {
       ln -s "$SYSTEM_UNZIP" "$ROOT/bin/unzip" ;;
     'yum install -y iproute util-linux coreutils')
       ss() { :; }
-      flock() { :; }
+      flock() { touch "$ROOT/lock"; }
       ln -s "$SYSTEM_SHA256SUM" "$ROOT/bin/sha256sum" ;;
     *) return 2 ;;
   esac
@@ -46,7 +46,7 @@ uname() {
 nproc() { echo "$TEST_CORES"; }
 findmnt() { echo /dev/simulated; }
 ss() { if [[ $SCENARIO == check_busy ]]; then echo LISTEN; fi; }
-flock() { :; }
+flock() { [[ $SCENARIO != locked ]] && touch "$ROOT/lock"; }
 chown() {
   if [[ $2 == */dm8-media.*/installer ]]; then
     [[ $1 == dmdba:dinstall ]] || return 1
@@ -91,12 +91,26 @@ df() {
   fi
   printf 'Avail\n%s\n' "$TEST_FREE"; }
 systemctl() {
-  if [[ $1 == show ]]; then
-    if [[ -f "$ROOT/$4" || ( $SCENARIO == check_service && $4 == DmAPService.service ) ]]; then echo LoadState=loaded; else echo LoadState=not-found; return 4; fi
-  elif [[ $1 == restart ]]; then
-    [[ -e $ROOT/osauth-configured ]] && touch "$ROOT/osauth-restarted"
-  elif [[ $1 == stop && $SCENARIO == stuck ]]; then return 1
-  fi
+  case $1 in
+    list-unit-files) echo "DmService${INSTANCE_NAME:-DMSERVER}.service enabled";;
+    list-units) if [[ $SCENARIO == shared ]]; then echo 'DmServiceOTHER.service loaded'; fi;;
+    show)
+      case $3 in
+        LoadState)
+          if [[ -f "$ROOT/$4" || ( $SCENARIO == check_service && $4 == DmAPService.service ) ]]; then
+            echo LoadState=loaded
+          else
+            echo LoadState=not-found
+            return 4
+          fi ;;
+        FragmentPath) echo "FragmentPath=$ROOT/$4";;
+        ExecStart) echo "ExecStart={ path=$DM_PATH/bin/${4%.service} ; ... }";;
+      esac ;;
+    restart) [[ -e $ROOT/osauth-configured ]] && touch "$ROOT/osauth-restarted";;
+    stop)
+      echo "$2" >> "$ROOT/stops"
+      [[ $SCENARIO != stuck ]] ;;
+  esac
 }
 runuser() { shift 3; "$@"; }
 od() { "$GNU_OD" "$@"; }

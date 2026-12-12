@@ -155,6 +155,19 @@ sudo bash uninstall-dameng-dm8-standalone-linux.sh --yes
 
 `0` 表示当前模式成功，`1` 表示通用失败。安装阶段的 `129`、`130`、`143` 分别对应挂断、中断和终止信号；外部工具还可能返回自身的退出码。查看第一条具体报错，再核对回退结果。[退出码、Description 和排查示例](docs/exit-codes.md)
 
+## 修改和测试脚本
+
+安装与卸载入口分别是 [src/install/main.sh](src/install/main.sh) 和 [src/uninstall/main.sh](src/uninstall/main.sh)。修改 [src/](src/README.md) 下的模块后，在仓库根目录执行以下命令。
+
+```bash
+make build
+make test
+```
+
+`make build` 重新生成根目录的两份独立脚本。请将源码与生成的脚本一起提交。目标主机只需对应的单文件脚本，原有的 `curl | bash` 命令保持不变。
+
+`make check` 核对生成内容、执行权限及 Bash、Zsh 语法，不写入文件。`make test` 先执行这些检查，再离线模拟安装、回退、多实例卸载和目录同步。开发机需要 Make、Ruby、Minitest、REXML、Bash、Zsh、GNU coreutils、tar、zip 和 unzip。测试无需 root 或真实数据库介质。
+
 ## 使用许可与第三方软件
 
 许可方为 guangl。脚本、测试和文档仅授权内部开发和联调使用，禁止生产使用及对外再分发。DM8 安装介质从达梦官方获取，其使用遵循达梦随产品提供的许可条款。[查看完整许可证](LICENSE)
