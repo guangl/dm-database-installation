@@ -1,3 +1,24 @@
+resolve_directories() {
+  local base_home account
+
+  # 查询已登记或将由 useradd 使用的主目录，无需创建账户。
+  if account=$(getent passwd dmdba); then
+    check_dmdba
+    planned_home=$(printf '%s\n' "$account" | cut -d: -f6)
+    [[ $planned_home == /* && -d $planned_home ]] || die '无法确定 dmdba 的主目录'
+  else
+    [[ $? == 2 ]] || die '无法查询 dmdba 账户'
+    base_home=$(PATH="$PATH:/usr/sbin:/sbin" useradd -D | sed -n 's/^HOME=//p')
+    [[ $base_home == /* ]] || die "无法确定新用户主目录"
+    planned_home=$base_home/dmdba
+  fi
+  DM_INSTALL_DIR=${DM_INSTALL_DIR:-$planned_home/dmdbms}
+  DM_DATA_DIR=${DM_DATA_DIR:-$DM_INSTALL_DIR/data}
+  DM_INSTALL_TMPDIR=${DM_INSTALL_TMPDIR:-/tmp}
+  [[ -d $DM_INSTALL_TMPDIR ]] || die "安装临时目录不存在：$DM_INSTALL_TMPDIR"
+  export DM_INSTALL_TMPDIR
+}
+
 # --force 仅允许 CPU、可用内存和磁盘空间低于阈值；平台与介质仍须匹配。
 resource_shortfall() {
   (( force )) || die "$1"

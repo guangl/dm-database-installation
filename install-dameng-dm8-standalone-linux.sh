@@ -1,53 +1,11 @@
 #!/usr/bin/env bash
-# 单机开发环境专用，禁止用于生产环境。完整解析末尾的命令组后才执行。
-# 由 scripts/build.rb 生成。请修改 src/ 下的源码后重新生成。
+# 由 ruby scripts/build.rb 生成，请修改 src/ 中的源文件。
+# src/install/options.sh
+# 在使用 systemd 的全新 Linux 主机上部署一个 DM8 实例。
+# 本脚本仅适用于开发环境，禁止用于生产环境。
+# 整段解析完成后才执行，管道传输中断时不会开始安装。
 
-# --- src/shared.sh ---
 set -euo pipefail
-script_name=$0
-registry=/var/lib/dm8-standalone-install
-instance_name_pattern='^[A-Za-z][A-Za-z0-9_]{0,31}$'
-
-# 安装和卸载持有同一把锁，直到脚本退出（包括安装失败时的回退）。
-acquire_lock() {
-  exec 9</run/lock
-  flock -n 9 || die "$1"
-}
-
-unit_state() {
-  local value
-
-  value=$(systemctl show -p LoadState "$1") || [[ $value == LoadState=not-found ]] || return 1
-  [[ $value == LoadState=?* ]] || return 1
-  printf '%s' "${value#LoadState=}"
-}
-
-object_identity() {
-  stat -c '%d:%i' -- "$1"
-}
-
-verify_record_checksum() (
-  cd -- "$1" && sha256sum --check --status complete
-)
-
-# 和 complete_record 的写入顺序一致。核对其他实例时由调用方声明同名局部变量。
-read_layout() {
-  {
-    IFS= read -r -d '' instance && IFS= read -r -d '' db &&
-    IFS= read -r -d '' home && IFS= read -r -d '' data && IFS= read -r -d '' account_home
-  } < "$1/layout"
-}
-
-# 恢复共享账户原有的登录配置。调用方负责管理恢复标记和失败重试。
-restore_login_profile() {
-  local saved=$1 user_home=$2
-  runuser -u dmdba -- rm -f -- "$user_home/.bash_profile" || return "$?"
-  if [[ -f $saved/profile.tar ]]; then
-    runuser -u dmdba -- tar -C "$user_home" -xpf - < "$saved/profile.tar"
-  fi
-}
-
-# --- src/install/cli.sh ---
 set +x
 # 保留原始标准错误。安装输出重定向到日志后，report 仍可向终端显示进度。
 exec 3>&2
@@ -55,6 +13,7 @@ install_log=''
 stage='预检'
 digits='^[0-9]+$'
 rollback_armed=0
+script_name=$0
 
 # 可直接修改默认值，或以 sudo env 传入同名变量。
 DM_INSTALL_DIR=${DM_INSTALL_DIR:-}    # 留空使用 dmdba 主目录下的 dmdbms
@@ -112,13 +71,18 @@ open_install_log() {
   fi
 }
 
+valid_port() {
+  local pattern='^[1-9][0-9]{0,4}$'
+  [[ $1 =~ $pattern ]] && (( $1 <= 65535 ))
+}
+
 validate_settings() {
-  local valid_port valid_log
+  local valid_name valid_log
 
   [[ $# -le 1 ]] || die "用法：$script_name [--check] [--force] [DMInstall.bin 或 ISO 路径]"
-  valid_port='^[1-9][0-9]{0,4}$'
-  [[ $DB_NAME =~ $instance_name_pattern && $INSTANCE_NAME =~ $instance_name_pattern ]] || die "库名和实例名须以字母开头，只含字母、数字、下划线，最多 32 字符"
-  [[ $PORT_NUM =~ $valid_port ]] && (( PORT_NUM <= 65535 )) || die "端口应为 1–65535"
+  valid_name='^[A-Za-z][A-Za-z0-9_]{0,31}$'
+  [[ $DB_NAME =~ $valid_name && $INSTANCE_NAME =~ $valid_name ]] || die "库名和实例名须以字母开头，只含字母、数字、下划线，最多 32 字符"
+  valid_port "$PORT_NUM" || die "端口应为 1–65535"
   # 建库时会把该值写入 dminit 控制文件。本脚本只接受 0（GB18030）和 1（UTF-8）。
   [[ $CHARSET == [01] ]] || die "CHARSET 仅支持 0（GB18030）或 1（UTF-8）"
   [[ $AUTO_ADJ_PARA == [01] ]] || die "AUTO_ADJ_PARA 应为 0 或 1"
@@ -130,32 +94,7 @@ validate_settings() {
   fi
 }
 
-report_install_target() {
-  report '' '【安装目标】' \
-    "  主机平台：$os_id${version:+ $version} / $cpu" \
-    "  安装介质：$image" \
-    "  数据库名：$DB_NAME" \
-    "  实例名称：$INSTANCE_NAME" \
-    "  监听端口：$PORT_NUM" \
-    "  软件目录：$home" \
-    "  数据目录：$data"
-}
-
-report_instance() {
-  # 凭据只追加到本次安装的私有日志。
-  printf '\n[本次安装生成的初始密码（明文）]\nSYSDBA=%s\nSYSAUDITOR=%s\n' "$dba" "$auditor" >> "$install_log"
-  report '' '【连接与维护】' \
-    "  操作系统登录：sudo -H -u dmdba /bin/bash -l" \
-    "  加载本实例环境：$env_command" \
-    "  本机认证登录：disql /@localhost:$PORT_NUM as sysdba" \
-    "  本机连接：127.0.0.1:$PORT_NUM" \
-    "  服务状态：systemctl status $unit" \
-    "  配置文件：$ini" \
-    "  初始密码文件：$credentials（首次登录请改密）" \
-    "  安装日志：$install_log（含初始密码）"
-}
-
-# --- src/install/platform.sh ---
+# src/install/platform.sh
 read_os_release() {
   local release
 
@@ -294,15 +233,16 @@ check_mount_dependencies() {
   ensure_dependencies "${mount_package}:mount" "${mount_package}:umount" "${util_core_package}:mountpoint"
 }
 
-# --- src/install/catalog.sh ---
+# src/install/selection.sh
 catalog=https://raw.githubusercontent.com/guangl/dm-database-installation/media-catalog/catalog.tsv
 
 fetch() {
   curl --fail --silent --show-error --proto '=https' --connect-timeout 15 --retry 2 "$@"
 }
 
-catalog_product() {
-  local product model_text
+resolve_download() {
+  local product model_text os_label snapshot fallback_label=''
+
   case $cpu in
     x86_64) product=X86 ;;
     aarch64|loongarch64)
@@ -316,39 +256,6 @@ catalog_product() {
         *) die "无法从 CPU 型号匹配官方开发版" ;;
       esac ;;
   esac
-  printf '%s' "$product"
-}
-
-fetch_catalog() {
-  local snapshot
-  # 主地址传输中断时，丢弃不完整内容，只使用备用地址的完整响应。
-  if ! snapshot=$(fetch --retry 0 --max-time 10 "$catalog"); then
-    snapshot=$(fetch --max-time 15 -H 'Accept: application/vnd.github.raw+json' \
-      'https://api.github.com/repos/guangl/dm-database-installation/contents/catalog.tsv?ref=media-catalog') || return 1
-  fi
-  printf '%s\n' "$snapshot"
-}
-
-match_catalog() {
-  LC_ALL=C awk -F '\t' -v cpu="$1" -v primary="$2" -v fallback="$3" '
-    tolower($1) == tolower(cpu) {
-      if (NF != 3) { invalid = 1; next }
-      key = tolower($2)
-      count[key]++
-      urls[key] = $3
-    }
-    END {
-      key = tolower(primary)
-      if (!count[key] && fallback != "") key = tolower(fallback)
-      url = urls[key]
-      if (invalid || count[key] != 1 || url !~ /^https:\/\/download[.]dameng[.]com\/eco\/adapter\/DM8\/[A-Za-z0-9._\/-]+$/ || index(url, "..")) exit 1
-      print url
-    }'
-}
-
-resolve_download() {
-  local product os_label fallback_label=''
-  product=$(catalog_product) || return 1
   case $os_id in
     debian)
       os_label=debian$version
@@ -374,114 +281,131 @@ resolve_download() {
       fi ;;
     *) os_label="$os_id$version" ;;
   esac
-  fetch_catalog | match_catalog "$product" "$os_label" "$fallback_label"
-}
-
-# --- src/install/media.sh ---
-select_online_media() {
-  url=$(resolve_download) || die "无法为当前主机解析达梦官方开发版下载地址"
-  image=${url##*/}
-  case $image in
-    *.[zZ][iI][pP]) media_type=zip ;;
-    *.[iI][sS][oO]) media_type=iso ;;
-    DMInstall.bin) media_type=bin ;;
-    *) die "未知的官方介质格式：$image" ;;
-  esac
-  download_bytes=$(fetch --head "$url" | awk 'tolower($1)=="content-length:" {gsub(/\r/,"",$2); n=$2} END {print n}')
-  [[ $download_bytes =~ ^[1-9][0-9]*$ ]] || die "无法核实官方介质大小：$url"
-  printf '官方介质：%s（%s 字节）\n' "$url" "$download_bytes"
-}
-
-select_local_media() {
-  local source_device
-  media=$(realpath -- "$1") || die "找不到安装介质：$1"
-  [[ -f $media && -r $media ]] || die "无法读取安装介质：$media"
-  case $media in
-    *.[iI][sS][oO])
-      media_type=iso
-      image=${media##*/} ;;
-    *)
-      ensure_dependencies "${util_core_package}:findmnt"
-      source_device=$(findmnt -n -o SOURCE -T "$media") || die "无法识别安装介质所在的挂载点"
-      if [[ $source_device == /dev/loop* && -r /sys/class/block/${source_device##*/}/loop/backing_file ]]; then
-        IFS= read -r image < "/sys/class/block/${source_device##*/}/loop/backing_file"
-      fi ;;
-  esac
-  if [[ -z $image || $image != [dD][mM]8_* ]]; then
-    image=${DM_MEDIA_NAME:-}
+  if ! snapshot=$(fetch --retry 0 --max-time 10 "$catalog"); then
+    snapshot=$(fetch --max-time 15 -H 'Accept: application/vnd.github.raw+json' \
+      'https://api.github.com/repos/guangl/dm-database-installation/contents/catalog.tsv?ref=media-catalog') || return 1
   fi
-  [[ -n $image ]] || die "无法推断介质目标平台；请用 DM_MEDIA_NAME 指定原始 DM8 ISO 或 ZIP 文件名。"
+  printf '%s\n' "$snapshot" | LC_ALL=C awk -F '\t' -v cpu="$product" -v primary="$os_label" -v fallback="$fallback_label" '
+    tolower($1) == tolower(cpu) {
+      if (NF != 3) { invalid = 1; next }
+      key = tolower($2)
+      count[key]++
+      urls[key] = $3
+    }
+    END {
+      key = tolower(primary)
+      if (!count[key] && fallback != "") key = tolower(fallback)
+      url = urls[key]
+      if (invalid || count[key] != 1 || url !~ /^https:\/\/download[.]dameng[.]com\/eco\/adapter\/DM8\/[A-Za-z0-9._\/-]+$/ || index(url, "..")) exit 1
+      print url
+    }'
+}
+
+# 在 shell 做字节数加法、向上取整前限制十进制输入范围。
+valid_media_size() {
+  local size_pattern='^[1-9][0-9]{0,18}$'
+  [[ $1 =~ $size_pattern ]] && [[ ${#1} != 19 || $1 < 4611686018427387905 ]]
+}
+
+download_size() {
+  # 代理建立隧道时可能有多组响应头。只读取最后一组中的唯一长度。
+  fetch --head "$1" | LC_ALL=C awk '
+    /^HTTP\// {count=0}
+    tolower($1)=="content-length:" {gsub(/\r/,"",$2); size=$2; count++}
+    END {if (count != 1) exit 1; print size}'
 }
 
 select_media() {
+  local source_device
+
   media=''
   url=''
   download_bytes=0
   media_type=bin
   image=''
   if (( $# == 0 )); then
-    select_online_media
+    url=$(resolve_download) || die "无法为当前主机解析达梦官方开发版下载地址"
+    image=${url##*/}
+    case $image in
+      *.[zZ][iI][pP]) media_type=zip ;;
+      *.[iI][sS][oO]) media_type=iso ;;
+      DMInstall.bin) media_type=bin ;;
+      *) die "未知的官方介质格式：$image" ;;
+    esac
+    download_bytes=$(download_size "$url") && valid_media_size "$download_bytes" ||
+      die "无法核实官方介质大小：$url"
+    printf '官方介质：%s（%s 字节）\n' "$url" "$download_bytes"
   else
-    select_local_media "$1"
+    media=$(realpath -- "$1") || die "找不到安装介质：$1"
+    [[ -f $media && -r $media ]] || die "无法读取安装介质：$media"
+    case $media in
+      *.[iI][sS][oO])
+        media_type=iso
+        image=${media##*/} ;;
+      *)
+        ensure_dependencies "${util_core_package}:findmnt"
+        source_device=$(findmnt -n -o SOURCE -T "$media") || die "无法识别安装介质所在的挂载点"
+        if [[ $source_device == /dev/loop* && -r /sys/class/block/${source_device##*/}/loop/backing_file ]]; then
+          IFS= read -r image < "/sys/class/block/${source_device##*/}/loop/backing_file"
+          image=${image##*/}
+        fi ;;
+    esac
+    if [[ -z $image || $image != [dD][mM]8_* ]]; then
+      image=${DM_MEDIA_NAME:-}
+    fi
+    [[ -n $image ]] || die "无法推断介质目标平台；请用 DM_MEDIA_NAME 指定原始 DM8 ISO 或 ZIP 文件名。"
   fi
-}
-
-check_media_os() {
-  local target=$1 os_tag=${1%%_*} expected=$platform sp release_text sp_pattern
-  case "$os_id/$os_tag" in
-    debian/rh6|debian/rh7|debian/centos7|arch/rh7|arch/centos7)
-      if [[ $cpu == x86_64 ]]; then
-        expected=$os_tag
-        printf '%s x86_64 使用兼容介质：%s\n' "$os_id" "$os_tag"
-      fi ;;
-    centos/centos"$major"|ubuntu/ubuntu"$major") expected=$os_tag ;;
-  esac
-  [[ $os_tag == "$expected" ]] || die "介质系统 $os_tag 与当前系统 $platform 不匹配"
-  case $target in
-    *_sp*_64.*)
-      sp=${target#*_}; sp=${sp%%_*}
-      release_text=$(printf '%s' "$os_info" | tr '[:upper:]' '[:lower:]')
-      if [[ -r /etc/kylin-release ]]; then
-        release_text="$release_text $(tr '[:upper:]' '[:lower:]' </etc/kylin-release)"
-      fi
-      sp_pattern="(^|[^a-z0-9])${sp}([^0-9]|$)"
-      [[ $release_text =~ $sp_pattern ]] || die "无法确认系统与介质补丁版本 $sp 匹配" ;;
-  esac
-}
-
-check_media_cpu() {
-  local chip=$1 cpu_details model
-  case "$cpu/$chip" in
-    x86_64/x86|x86_64/x64|aarch64/arm64|aarch64/aarch64|loongarch64/loongarch64) ;;
-    aarch64/hwarm*|aarch64/ftarm*|loongarch64/loongarch5000)
-      cpu_details=$(LC_ALL=C lscpu)
-      case $chip in
-        hwarm) model='[Kk]unpeng|[Hh]i[Ss]ilicon' ;;
-        hwarm920) model='[Kk]unpeng[^[:cntrl:]]*920' ;;
-        ftarm2000) model='[Pp]hytium[^[:cntrl:]]*2000' ;;
-        ftarm) model='[Pp]hytium|[Ff]eiteng' ;;
-        loongarch5000) model='(3[AaCc]|3[Dd])5000' ;;
-        *) die "无法核实专用介质的 CPU 型号：$chip" ;;
-      esac
-      [[ $cpu_details =~ $model ]] || die "CPU 型号与专用介质 $chip 不匹配或无法确认" ;;
-    *) die "介质 CPU $chip 与主机 CPU $cpu 不匹配" ;;
-  esac
 }
 
 check_media_platform() {
-  local image_pattern target chip
+  local image_pattern target chip os_tag sp release_text sp_pattern cpu_details model
+
   if [[ -n $url && $media_type == bin ]]; then
     printf '介质目标平台已按官方目录匹配。\n'
-    return 0
+  else
+    image=$(printf '%s' "${image##*/}" | tr '[:upper:]' '[:lower:]')
+    image_pattern='^dm8_[0-9]{8}_[a-z0-9]+_[a-z0-9.]+(_sp[0-9]+)?_64[.](iso|zip)$'
+    [[ $image =~ $image_pattern ]] || die "无法识别 DM8 64 位介质名称：$image"
+    target=${image#dm8_*_}
+    chip=${target%%_*}
+    target=${target#*_}
+    os_tag=${target%%_*}
+    case "$os_id/$os_tag" in
+      debian/rh6|debian/rh7|debian/centos7|arch/rh7|arch/centos7)
+        if [[ $cpu == x86_64 ]]; then
+          platform=$os_tag
+          printf '%s x86_64 使用兼容介质：%s\n' "$os_id" "$os_tag"
+        fi ;;
+      centos/centos"$major"|ubuntu/ubuntu"$major") platform=$os_tag ;;
+    esac
+    [[ $os_tag == "$platform" ]] || die "介质系统 $os_tag 与当前系统 $platform 不匹配"
+    case $target in
+      *_sp*_64.*)
+        sp=${target#*_}; sp=${sp%%_*}
+        release_text=$(printf '%s' "$os_info" | tr '[:upper:]' '[:lower:]')
+        if [[ -r /etc/kylin-release ]]; then
+          release_text="$release_text $(tr '[:upper:]' '[:lower:]' </etc/kylin-release)"
+        fi
+        sp_pattern="(^|[^a-z0-9])${sp}([^0-9]|$)"
+        [[ $release_text =~ $sp_pattern ]] || die "无法确认系统与介质补丁版本 $sp 匹配" ;;
+    esac
+    case "$cpu/$chip" in
+      x86_64/x86|x86_64/x64|aarch64/arm64|aarch64/aarch64|loongarch64/loongarch64) ;;
+      aarch64/hwarm*|aarch64/ftarm*|loongarch64/loongarch5000)
+        ensure_dependencies "${util_core_package}:lscpu"
+        cpu_details=$(LC_ALL=C lscpu)
+        case $chip in
+          hwarm) model='[Kk]unpeng|[Hh]i[Ss]ilicon' ;;
+          hwarm920) model='[Kk]unpeng[^[:cntrl:]]*920' ;;
+          ftarm2000) model='[Pp]hytium[^[:cntrl:]]*2000' ;;
+          ftarm) model='[Pp]hytium|[Ff]eiteng' ;;
+          loongarch5000) model='(3[AaCc]|3[Dd])5000' ;;
+          *) die "无法核实专用介质的 CPU 型号：$chip" ;;
+        esac
+        [[ $cpu_details =~ $model ]] || die "CPU 型号与专用介质 $chip 不匹配或无法确认" ;;
+      *) die "介质 CPU $chip 与主机 CPU $cpu 不匹配" ;;
+    esac
   fi
-  image=$(printf '%s' "${image##*/}" | tr '[:upper:]' '[:lower:]')
-  image_pattern='^dm8_[0-9]{8}_[a-z0-9]+_[a-z0-9.]+(_sp[0-9]+)?_64[.](iso|zip)$'
-  [[ $image =~ $image_pattern ]] || die "无法识别 DM8 64 位介质名称：$image"
-  target=${image#dm8_*_}
-  chip=${target%%_*}
-  target=${target#*_}
-  check_media_os "$target"
-  check_media_cpu "$chip"
 }
 
 # ELF 启动程序直接核对位宽、端序和 e_machine。自解压 Shell 介质依赖原始镜像标识。
@@ -521,14 +445,17 @@ check_selected_media() {
   printf '平台与介质匹配：%s\n' "$image"
 }
 
-# --- src/install/directories.sh ---
+# src/install/resources.sh
 resolve_directories() {
-  local base_home
+  local base_home account
 
   # 查询已登记或将由 useradd 使用的主目录，无需创建账户。
-  if getent passwd dmdba >/dev/null; then
-    planned_home=$(getent passwd dmdba | cut -d: -f6)
+  if account=$(getent passwd dmdba); then
+    check_dmdba
+    planned_home=$(printf '%s\n' "$account" | cut -d: -f6)
+    [[ $planned_home == /* && -d $planned_home ]] || die '无法确定 dmdba 的主目录'
   else
+    [[ $? == 2 ]] || die '无法查询 dmdba 账户'
     base_home=$(PATH="$PATH:/usr/sbin:/sbin" useradd -D | sed -n 's/^HOME=//p')
     [[ $base_home == /* ]] || die "无法确定新用户主目录"
     planned_home=$base_home/dmdba
@@ -540,46 +467,6 @@ resolve_directories() {
   export DM_INSTALL_TMPDIR
 }
 
-make_parents() {
-  local directory=$1
-
-  [[ ! -d $directory ]] || return 0
-  make_parents "$(dirname -- "$directory")"
-  mkdir -- "$directory"
-  # 新目录放在队首，回退时先移除子目录，再用 rmdir 清理空的父目录。
-  parent_dirs=("$directory" ${parent_dirs[@]+"${parent_dirs[@]}"})
-}
-
-make_install_dir() {
-  local directory=$1 identity
-
-  make_parents "$(dirname -- "$directory")"
-  mkdir -m 0750 -- "$directory"
-  identity=$(object_identity "$directory")
-  owned_dirs=("$identity $directory" ${owned_dirs[@]+"${owned_dirs[@]}"})
-  chown dmdba:dinstall "$directory"
-}
-
-prepare_directories() {
-  local target
-
-  home=$(realpath -m -- "$DM_INSTALL_DIR")
-  data=$(realpath -m -- "$DM_DATA_DIR")
-  [[ $home != "$data" ]] || die "软件目录与数据目录须不同"
-  for target in "$home" "$data" "$credentials"; do
-    [[ ! -e $target && ! -L $target ]] || die "路径已存在，请核对已有安装：$target"
-  done
-  cd /
-  runuser -u dmdba -- test -x "$media" || die "dmdba 无法执行安装介质，请检查挂载选项和目录权限"
-
-  [[ $home != "$data/"* ]] || die "软件目录不能位于实例数据目录内"
-  make_install_dir "$home"
-  if [[ $data != "$home/"* ]]; then
-    make_install_dir "$data"
-  fi
-}
-
-# --- src/install/resources.sh ---
 # --force 仅允许 CPU、可用内存和磁盘空间低于阈值；平台与介质仍须匹配。
 resource_shortfall() {
   (( force )) || die "$1"
@@ -635,7 +522,116 @@ check_space() {
   fi
 }
 
-# --- src/install/target.sh ---
+# src/install/preflight.sh
+preflight() {
+  validate_settings "$@"
+  read_os_release
+  [[ -d /run/systemd/system ]] || die "需要正在运行的 systemd"
+  command -v systemctl >/dev/null || die "找不到 systemctl，请检查当前系统的 systemd 安装"
+  select_package_manager
+  check_base_dependencies "$@"
+  open_install_log
+  detect_platform
+  if (( $# == 0 )) && [[ $cpu == aarch64 || $cpu == loongarch64 ]]; then
+    ensure_dependencies "${util_core_package}:lscpu"
+  fi
+  select_media "$@"
+  check_media_platform
+  check_selected_media
+
+  resolve_directories
+  check_cpu_memory
+  check_space "$(((download_bytes + 1048575) / 1048576))"
+  if (( check_only )); then
+    case $media_type in
+      zip) ensure_dependencies unzip:unzip ;;
+      iso) check_mount_dependencies ;;
+    esac
+  fi
+}
+
+# src/shared/systemd.sh
+unit_state() {
+  local value
+
+  value=$(systemctl show -p LoadState "$1") || [[ $value == LoadState=not-found ]] || return 1
+  [[ $value == LoadState=?* ]] || return 1
+  printf '%s' "${value#LoadState=}"
+}
+
+unit_belongs_to_install() {
+  local name=$1 start
+  start=$(systemctl show -p ExecStart "$name") || return 1
+  [[ $start == *"{ path=$home/bin/${name%.service} ;"* ]]
+}
+
+# src/shared/record.sh
+require_record_directory() {
+  [[ -d $1 && ! -L $1 && $(stat -c '%u:%a' -- "$1") == 0:700 ]] ||
+    die "缺少可信的安装记录：$1。旧版安装请按 README 核对后手动卸载。"
+}
+
+# v2 重新枚举固定范围的文件，可同时发现归属标记被删除和凭空增加。
+# 正在卸载等进度标记单独管理，不修改已校验的记录。
+record_checksums() (
+  local entry
+  cd -- "$record" || return 1
+  set -- version layout objects account gid
+  for entry in profile.tar profile.absent profile.sha256 restore-profile remove-user remove-group auth-group; do
+    [[ ! -L $entry ]] || return 1
+    if [[ -e $entry ]]; then
+      [[ -f $entry ]] || return 1
+      set -- "$@" "$entry"
+    fi
+  done
+  sha256sum "$@"
+)
+
+verify_record() {
+  local expected actual
+  require_record_directory "$record"
+  [[ -f $record/complete && ! -L $record/complete ]] || die "安装记录不完整：$record"
+  if [[ -e $record/version || -L $record/version ]]; then
+    [[ -f $record/version && ! -L $record/version && $(cat "$record/version") == 2 ]] || die '安装记录版本无效'
+    expected=$(cat "$record/complete")
+    actual=$(record_checksums) || die '安装记录校验失败'
+    [[ $expected == "$actual" ]] || die '安装记录校验失败'
+  else
+    (cd -- "$record" && sha256sum --check --status complete) || die '安装记录校验失败'
+  fi
+}
+
+read_layout() {
+  {
+    IFS= read -r -d '' instance && IFS= read -r -d '' db &&
+    IFS= read -r -d '' home && IFS= read -r -d '' data && IFS= read -r -d '' account_home
+  } < "$record/layout" || die '安装布局不完整'
+  local valid_name='^[A-Za-z][A-Za-z0-9_]{0,31}$'
+  [[ $instance =~ $valid_name && $db =~ $valid_name && $home == /* && $data == /* &&
+     $home != / && $data != / && $account_home == /* ]] || die '安装布局无效'
+}
+
+# 只接受一个有效配置项，忽略行尾注释，保留值内部的空格和等号供调用者校验。
+ini_setting() {
+  [[ -f $1 && ! -L $1 ]] || return 1
+  LC_ALL=C awk -v key="$2" '
+    toupper($0) ~ ("^[[:space:]]*" key "[[:space:]]*=") {
+      count++
+      sub(/^[^=]*=[[:space:]]*/, "")
+      sub(/[;#].*/, "")
+      sub(/[[:space:]]+$/, "")
+      value=$0
+    }
+    END {if (count != 1 || value == "") exit 1; print value}
+  ' "$1"
+}
+
+check_ini_name() {
+  [[ $(ini_setting "$1" INSTANCE_NAME) == "$2" ]] ||
+    die "实例配置与安装记录不符，INSTANCE_NAME 必须唯一且匹配：$1"
+}
+
+# src/install/target.sh
 incomplete_check() {
   if (( check_only && EUID != 0 )); then
     report "未检查：$1，请以 root 身份运行 --check 复核。"
@@ -649,6 +645,8 @@ check_target_paths() {
   for target in "$DM_INSTALL_DIR" "$DM_DATA_DIR"; do
     [[ $target == /* && $target != *$'\n'* && $target != *$'\r'* && $target != *'#'* ]] || die "安装路径须为不含换行或 # 的绝对路径：$target"
     canonical=$(realpath -m -- "$target") || die "无法解析路径：$target"
+    [[ $canonical != *$'\n'* && $canonical != *$'\r'* && $canonical != *'#'* ]] ||
+      die "实际安装路径含有换行或 #：$canonical"
     ancestor=$target
     while [[ $ancestor != / && ! -e $ancestor && ! -L $ancestor ]]; do ancestor=$(dirname -- "$ancestor"); done
     [[ ! -L $target && ! -e $canonical ]] || die "路径已存在：$target"
@@ -660,28 +658,51 @@ check_target_paths() {
 }
 
 check_neighbor() {
-  local saved=$1 target existing port
-  local requested_home=$home requested_data=$data
-  local instance db home data account_home
-  [[ ! -L $saved && -f $saved/complete && ! -e $saved/removing ]] || die "安装记录不完整：$saved"
-  verify_record_checksum "$saved" || die "安装记录校验失败：$saved"
-  read_layout "$saved" || die "无法读取安装记录：$saved"
+  local proposed_home=$home proposed_data=$data
+  # read_layout 在本函数的局部作用域中读取邻居，保留本次安装的目标。
+  local record=$1 instance db home data account_home target existing port ini
+  [[ ! -e $record/removing ]] || die "安装记录正在卸载：$record"
+  verify_record
+  read_layout
   [[ $INSTANCE_NAME != "$instance" ]] || die "实例名已存在：$instance"
-  for target in "$requested_home" "$requested_data"; do
+  for target in "$proposed_home" "$proposed_data"; do
     for existing in "$home" "$data"; do
       [[ $target != "$existing" && $target != "$existing/"* && $existing != "$target/"* ]] ||
         die "目标目录与已有实例重叠：$target"
     done
   done
-  port=$(awk -F= 'toupper($1) ~ /^[[:space:]]*PORT_NUM[[:space:]]*$/ {print $2+0; exit}' "$data/$db/dm.ini") || die "无法读取已有实例配置：$instance"
+  ini=$data/$db/dm.ini
+  check_ini_name "$ini" "$instance"
+  port=$(ini_setting "$ini" PORT_NUM) || die "已有实例 $instance 的 PORT_NUM 缺失或重复"
+  valid_port "$port" || die "已有实例 $instance 的 PORT_NUM 无效"
   [[ $port != "$PORT_NUM" ]] || die "TCP $PORT_NUM 已分配给 $instance"
 }
 
-resolve_install_record() {
-  local saved
+check_shared_account() {
+  local current gid groups
+  current=$(getent passwd dmdba) && [[ $current == "$(cat "$registry/account")" ]] ||
+    die '共享账户 dmdba 缺失或已改变'
+  gid=$(getent group dinstall | cut -d: -f3) && [[ $gid == "$(cat "$registry/gid")" ]] ||
+    die '共享组 dinstall 缺失或已改变'
+  check_dmdba
+  groups=$(id -Gn dmdba) && [[ " $groups " == *" dmdba "* ]] ||
+    die '共享账户 dmdba 的认证组成员关系已改变'
+  if [[ -f $registry/auth-group ]]; then
+    gid=$(getent group dmdba | cut -d: -f3) && [[ $gid == "$(head -1 "$registry/auth-group")" ]] ||
+      die '共享认证组 dmdba 缺失或已改变'
+  fi
+}
+
+check_install_target() {
+  local check_unit listeners state
+
+  unit="DmService${INSTANCE_NAME}.service"
+  registry=/var/lib/dm8-standalone-install
   record=$registry
   secondary=0
   credentials=/root/dm8-initial-passwords
+  svc_config=/etc/dm_svc.conf
+  check_target_paths
   if [[ -d $registry && ! -L $registry && ! -x $registry ]]; then
     incomplete_check "安装记录 $registry"
   elif [[ -e $registry || -L $registry ]]; then
@@ -689,18 +710,21 @@ resolve_install_record() {
     secondary=1
     record=$registry/$INSTANCE_NAME.install
     credentials=$credentials-$INSTANCE_NAME
+    local saved
     if [[ -n ${ZSH_VERSION:-} ]]; then setopt localoptions nonomatch; fi
     for saved in "$registry" "$registry"/*.install; do
       [[ -e $saved || -L $saved ]] || continue
       check_neighbor "$saved"
     done
+    check_shared_account
   fi
-}
 
-check_target_services() {
-  local check_unit state
-  unit="DmService${INSTANCE_NAME}.service"
-  svc_config=/etc/dm_svc.conf
+  if [[ ! -x ${credentials%/*} ]]; then
+    incomplete_check "凭据路径 $credentials"
+  elif [[ -e $credentials || -L $credentials ]]; then
+    die "路径已存在：$credentials"
+  fi
+
   for check_unit in "$unit" DmAPService.service; do
     if state=$(unit_state "$check_unit"); then
       if (( secondary )) && [[ $check_unit == DmAPService.service ]]; then
@@ -717,13 +741,6 @@ check_target_services() {
   elif [[ ! -d $registry || -x $registry ]]; then
     [[ ! -e $svc_config && ! -L $svc_config ]] || die "检测到已有达梦系统配置：$svc_config"
   fi
-}
-
-check_install_target() {
-  local listeners
-  check_target_paths
-  resolve_install_record
-  check_target_services
   if listeners=$(ss -H -ltn "sport = :$PORT_NUM"); then
     [[ -z $listeners ]] || die "TCP $PORT_NUM 已被占用"
   else
@@ -731,14 +748,66 @@ check_install_target() {
   fi
 }
 
-# --- src/install/rollback.sh ---
+# src/shared/objects.sh
+object_identity() {
+  [[ $1 == /* && $1 != / && ! -L $1 && $(realpath -e -- "$1") == "$1" ]] || return 1
+  stat -c '%d:%i' -- "$1"
+}
+
+check_mounts() {
+  local target=$1 id parent device root_name name rest
+  while read -r id parent device root_name name rest; do
+    printf -v name '%b' "$name" || return 1
+    if [[ $name == "$target" || $name == "$target/"* ]]; then
+      printf '目录含有挂载：%s\n' "$name" >&2
+      return 1
+    fi
+  done < /proc/self/mountinfo
+}
+
+# 固定父目录后再核对并操作叶节点，避免祖先目录改名后解析到别处。
+remove_from_parent() {
+  local kind=$1 identity=$2 target=$3 leaf=${3##*/} parent
+  # 回退时 errexit 已关闭，每个前置条件必须显式检查。
+  [[ $target == /* && $target != / && -n $identity ]] || return 1
+  cd -P -- "$(dirname -- "$target")" || return 1
+  parent=$(pwd -P) || return 1
+  [[ ${parent%/}/$leaf == "$target" && ! -L $leaf &&
+     $(stat -c '%d:%i' -- "$leaf") == "$identity" ]] || {
+    printf '对象已改变：%s\n' "$target" >&2
+    return 1
+  }
+  case $kind in
+    tree)
+      check_mounts "$target" || return 1
+      rm -rf --one-file-system -- "$leaf" ;;
+    empty)
+      rmdir --ignore-fail-on-non-empty -- "$leaf" || return 1
+      if [[ -d $leaf ]]; then printf '  保留非空目录：%s\n' "$target"; fi ;;
+    file) rm -f -- "$leaf" ;;
+    *) return 1 ;;
+  esac
+}
+
+remove_object() {
+  # Zsh 的 EXIT 陷阱中子 shell 可能吞掉失败状态。直接调用并保存返回值，
+  # 然后离开下一步可能被删除的父目录。安装和卸载均使用绝对路径。
+  local rc=0
+  remove_from_parent "$@" || rc=$?
+  cd / || return 1
+  return "$rc"
+}
+
+# src/install/rollback.sh
 remove_unit() {
   local name=$1 state_after
 
   systemctl daemon-reload || return 1
   state_after=$(unit_state "$name") || return 1
   [[ $state_after != not-found ]] || return 0
+  [[ $state_after == loaded ]] && unit_belongs_to_install "$name" || return 1
   systemctl stop "$name" || return 1
+  unit_belongs_to_install "$name" || return 1
   bash "$home/script/root/dm_service_uninstaller.sh" -n "${name%.service}" </dev/null || return 1
   systemctl daemon-reload || return 1
   [[ $(unit_state "$name") == not-found ]]
@@ -764,66 +833,71 @@ cleanup_temporary_files() {
   return "$failed"
 }
 
-rollback_services() {
-  local failed=0
+# src/shared/profile.sh
+# 以 dmdba 在同一文件系统解包，成功后再原子替换登录配置。
+restore_profile_archive() {
+  runuser -u dmdba -- bash -c '
+    set -eu
+    cd -- "$1"
+    tmp=$(mktemp -d .dm8-profile.XXXXXXXX)
+    cleanup() { rm -rf -- "$tmp"; }
+    trap cleanup EXIT
+    tar -C "$tmp" -xpf - .bash_profile
+    [[ -f $tmp/.bash_profile && ! -L $tmp/.bash_profile ]]
+    mv -fT -- "$tmp/.bash_profile" .bash_profile
+  ' bash "$1" < "$record/profile.tar"
+}
+
+# src/install/transaction.sh
+generate_password() {
+  local random
+
+  random=$(od -An -tx1 -N16 /dev/urandom | tr -d '[:space:]') || return 1
+  [[ $random =~ ^[a-f0-9]{32}$ ]] || return 1
+  printf 'Dm8_%s' "$random"
+}
+
+restore_saved_profile() {
+  if [[ -f $record/profile.absent ]]; then
+    runuser -u dmdba -- rm -f -- "$planned_home/.bash_profile"
+  else
+    restore_profile_archive "$planned_home"
+  fi
+}
+
+rollback_install() {
+  local failed=$1 entry
   if (( registration_started )); then
-    remove_unit "$unit" || {
-      echo "无法注销服务：$unit" >&2
-      failed=1
-    }
+    remove_unit "$unit" || { echo "无法注销服务：$unit" >&2; return 1; }
   fi
   if (( root_started )); then
-    remove_unit DmAPService.service || {
-      echo "无法注销 DmAPService.service" >&2
-      failed=1
-    }
+    remove_unit DmAPService.service || { echo "无法注销 DmAPService.service" >&2; return 1; }
   fi
-  return "$failed"
-}
-
-rollback_directories() {
-  local entry directory
+  # 清理临时资源或注销服务失败时保留文件和账户，供人工核查。
+  (( ! failed )) || return 1
+  if (( root_started )); then rm -f -- "$svc_config" || return 1; fi
   for entry in "${owned_dirs[@]}"; do
-    directory=${entry#* }
-    # 删除前核对规范路径、设备号和 inode，防止误删安装期间被替换的目录。
-    if [[ $(realpath -e -- "$directory") != "$directory" ||
-          $(object_identity "$directory") != "${entry%% *}" ]]; then
-      echo "目录标识已改变：$directory" >&2
-      return 1
-    fi
-    rm -rf --one-file-system -- "$directory" || return 1
+    remove_object tree "${entry%% *}" "${entry#* }" || return 1
   done
-  for directory in "${parent_dirs[@]}"; do
-    rmdir -- "$directory" || return 1
+  for entry in "${parent_dirs[@]}"; do
+    remove_object empty "${entry%% *}" "${entry#* }" || return 1
   done
-}
-
-rollback_account() {
   if (( made_record )) && [[ -f $record/restore-profile ]]; then
-    restore_login_profile "$record" "$planned_home" || return 1
+    restore_saved_profile || return 1
   fi
   if (( added_auth_member )); then gpasswd -d dmdba dmdba || return 1; fi
   if (( made_auth_group )); then groupdel dmdba || return 1; fi
   if (( made_user )); then
+    # 主目录中可能已有用户文件，和正常卸载一样只移除空目录。
     if [[ -n $new_user_home ]]; then
-      userdel -r dmdba || return 1
-    else
-      userdel dmdba || return 1
+      remove_object empty "$new_home_id" "$new_user_home" || return 1
     fi
+    userdel dmdba || return 1
   fi
   if (( made_group )); then groupdel dinstall || return 1; fi
-}
-
-# 退出处理已关闭 errexit。显式传递错误，任一步失败都保留后续资源供核查。
-rollback_install() {
-  local cleanup_failed=$1
-  rollback_services || return 1
-  (( ! cleanup_failed )) || return 1
-  if (( root_started )); then rm -f -- "$svc_config" || return 1; fi
-  rollback_directories || return 1
-  rollback_account || return 1
   if (( made_credentials )); then rm -f -- "$credentials" || return 1; fi
   if (( made_record )); then rm -rf -- "$record" || return 1; fi
+  return 0
 }
 
 finish() {
@@ -867,6 +941,7 @@ begin_install() {
   made_group=0
   made_user=0
   new_user_home=''
+  new_home_id=''
   made_credentials=0
   config=''
   media_dir=''
@@ -882,23 +957,14 @@ begin_install() {
   trap 'exit 143' TERM
 }
 
-on_exit() {
-  local rc=$1
+# src/install/media.sh
+extract_zip_media() {
+  local archive=$media_dir/package listing selection member checksum payload_bytes actual_digest
+  local -a zip_reader
+  zip_reader=(env -u UNZIP -u UNZIPOPT -u ZIPINFO -u ZIPINFOOPT LC_ALL=C unzip)
 
-  if (( rollback_armed )); then
-    finish "$rc"
-  elif (( rc )) && [[ -n $install_log ]]; then
-    report "预检失败（退出码 $rc），详情见 $install_log"
-  fi
-}
-
-# --- src/install/download.sh ---
-read_zip() {
-  env -u UNZIP -u UNZIPOPT -u ZIPINFO -u ZIPINFOOPT LC_ALL=C unzip "$@"
-}
-
-select_zip_payload() {
-  LC_ALL=C awk '
+  listing=$("${zip_reader[@]}" -Z -l -T "$archive")
+  selection=$(printf '%s\n' "$listing" | LC_ALL=C awk '
     $4 ~ /^[0-9]+$/ && $8 ~ /^[0-9]+\.[0-9]+$/ {
       name = $0
       for (i = 1; i <= 8; i++) sub(/^[[:space:]]*[^[:space:]]+/, "", name)
@@ -927,30 +993,21 @@ select_zip_payload() {
         exit 1
       }
       printf "%s\t%s\t%s\t%s\n", kind, bytes, member, checksums[key]
-    }'
-}
-
-extract_zip_media() {
-  local archive=$media_dir/package listing selection member checksum payload_bytes actual_digest
-
-  listing=$(read_zip -Z -l -T "$archive")
-  selection=$(printf '%s\n' "$listing" | select_zip_payload) || die "无法选定 ZIP 中的安装介质"
+    }') || die "无法选定 ZIP 中的安装介质"
   IFS=$'\t' read -r media_type payload_bytes member checksum <<< "$selection"
   case $member$checksum in
     *[\*\?\[\\]*) die "ZIP 介质或校验文件包含 unzip 通配符" ;;
   esac
-  (( ${#payload_bytes} <= 19 )) &&
-    [[ ${#payload_bytes} != 19 || $payload_bytes < 4611686018427387905 ]] ||
-    die "异常的介质长度"
+  valid_media_size "$payload_bytes" || die "异常的介质长度"
 
   check_space "$(((payload_bytes + 1048575) / 1048576))"
   printf '正在解包并检查介质：%s\n' "$media_type" >&2
   media=$media_dir/payload
   # 只输出选中的条目，写入固定文件，避免使用 ZIP 条目决定落盘路径。
-  (umask 077; read_zip -p "$archive" "$member" | head -c "$((payload_bytes + 1))" > "$media")
+  (umask 077; "${zip_reader[@]}" -p "$archive" "$member" | head -c "$((payload_bytes + 1))" > "$media")
   [[ $(stat -c %s -- "$media") == "$payload_bytes" ]] || die "官方 ZIP 的介质大小不符"
   if [[ -n $checksum ]]; then
-    (umask 077; read_zip -p "$archive" "$checksum" | head -c 8193 > "$media_dir/checksum")
+    (umask 077; "${zip_reader[@]}" -p "$archive" "$checksum" | head -c 8193 > "$media_dir/checksum")
     [[ $(stat -c %s -- "$media_dir/checksum") -le 8192 ]] || die "异常的 SHA256 校验文件"
     actual_digest=$(sha256sum < "$media")
     LC_ALL=C grep -Eiq "(^|[^[:alnum:]_])${actual_digest%% *}([^[:alnum:]_]|$)" "$media_dir/checksum" ||
@@ -999,11 +1056,23 @@ prepare_media() {
   check_binary
 }
 
-# --- src/install/account.sh ---
+# src/install/account.sh
+check_dmdba() {
+  local uid primary
+  uid=$(id -u dmdba) && primary=$(id -gn dmdba) &&
+    [[ $uid =~ $digits && $uid != 0 && $primary == dinstall ]] ||
+    die "请核对 dmdba 账户和主组 dinstall"
+}
+
 prepare_account() {
   local user_home spool dmdba_home
 
   stage='准备账户和安装目录'
+  # 下载期间共享账户可能发生变化，附加实例只复用已登记账户。
+  if (( secondary )); then
+    check_shared_account
+    return 0
+  fi
   if ! getent group dinstall >/dev/null; then
     groupadd dinstall
     made_group=1
@@ -1019,10 +1088,12 @@ prepare_account() {
     fi
     useradd -m -d "$user_home" -g dinstall -s /bin/bash dmdba
     made_user=1
+    if [[ -n $new_user_home ]]; then
+      new_home_id=$(object_identity "$new_user_home") || die '无法核对新建的账户主目录'
+    fi
   fi
-  [[ $(id -gn dmdba) == dinstall && $(id -u dmdba) != 0 ]] || die "请核对 dmdba 账户和主组 dinstall"
+  check_dmdba
   if [[ " $(id -Gn dmdba) " != *" dmdba "* ]]; then
-    [[ ! -e $registry/auth-group ]] || die "共享认证组成员已发生变化，请核对 dmdba 账户"
     if ! getent group dmdba >/dev/null; then
       groupadd dmdba
       made_auth_group=1
@@ -1035,25 +1106,187 @@ prepare_account() {
   [[ $dmdba_home == "$planned_home" ]] || die "账户主目录在预检后发生变化"
 }
 
+make_parents() {
+  local directory=$1 identity
+
+  [[ ! -d $directory ]] || return 0
+  make_parents "$(dirname -- "$directory")"
+  mkdir -- "$directory"
+  # 新目录放在队首，回退时先移除子目录，再用 rmdir 清理空的父目录。
+  identity=$(object_identity "$directory")
+  parent_dirs=("$identity $directory" ${parent_dirs[@]+"${parent_dirs[@]}"})
+}
+
+make_install_dir() {
+  local directory=$1 identity
+
+  make_parents "$(dirname -- "$directory")"
+  mkdir -m 0750 -- "$directory"
+  identity=$(object_identity "$directory")
+  owned_dirs=("$identity $directory" ${owned_dirs[@]+"${owned_dirs[@]}"})
+  chown dmdba:dinstall "$directory"
+}
+
+prepare_directories() {
+  local target
+
+  [[ $(realpath -m -- "$DM_INSTALL_DIR") == "$home" &&
+     $(realpath -m -- "$DM_DATA_DIR") == "$data" ]] || die '安装路径在预检后发生变化'
+  for target in "$home" "$data" "$credentials"; do
+    [[ ! -e $target && ! -L $target ]] || die "路径已存在，请核对已有安装：$target"
+  done
+  cd /
+  runuser -u dmdba -- test -x "$media" || die "dmdba 无法执行安装介质，请检查挂载选项和目录权限"
+
+  make_install_dir "$home"
+  if [[ $data != "$home/"* ]]; then
+    make_install_dir "$data"
+  fi
+}
+
+# src/install/record.sh
+# 记录目录由 root 创建。文件路径以 NUL 分隔，卸载器不执行记录中的内容。
+begin_record() {
+  local candidate parent
+  mkdir -m 0700 -- "$record"
+  made_record=1
+  if (( secondary )); then return 0; fi
+  for candidate in /tmp/hsperfdata_dmdba /var/mail/dmdba /var/spool/mail/dmdba; do
+    parent=$(realpath -e -- "$(dirname -- "$candidate")") || continue
+    candidate=$parent/${candidate##*/}
+    if [[ ! -e $candidate && ! -L $candidate ]]; then
+      printf '%s\0' "$candidate" >> "$record/absent"
+    fi
+  done
+}
+
 save_profile() {
-  [[ -z $new_user_home ]] || return 0
   local profile=$planned_home/.bash_profile
   [[ ! -L $profile ]] || die "无法记录符号链接：$profile"
   if [[ -e $profile ]]; then
     [[ -f $profile && $(stat -c %h -- "$profile") == 1 ]] || die "无法记录账户配置：$profile"
     runuser -u dmdba -- tar -C "$planned_home" -cf - .bash_profile > "$record/profile.tar"
+  else
+    : > "$record/profile.absent"
   fi
   : > "$record/restore-profile"
 }
 
-configure_login_environment() {
-  local env_file
+record_object() {
+  local kind=$1 target=$2 identity
+  [[ -e $target && ! -L $target ]] || return 1
+  identity=$(object_identity "$target")
+  [[ -z ${3:-} || $identity == "$3" ]] || die "对象已改变：$target"
+  printf '%s\0%s\0%s\0' "$kind" "$identity" "$target" >> "$record/objects"
+}
+
+complete_record() {
+  local entry candidate
+  printf '%s\0' "$INSTANCE_NAME" "$DB_NAME" "$home" "$data" "$planned_home" > "$record/layout"
+  getent passwd dmdba > "$record/account"
+  getent group dinstall | cut -d: -f3 > "$record/gid"
+  if (( made_user )); then : > "$record/remove-user"; fi
+  if (( made_group )); then : > "$record/remove-group"; fi
+  for entry in "${owned_dirs[@]}"; do
+    record_object tree "${entry#* }" "${entry%% *}"
+  done
+  for entry in ${parent_dirs[@]+"${parent_dirs[@]}"}; do
+    record_object empty "${entry#* }" "${entry%% *}"
+  done
+  if [[ -n $new_user_home ]]; then record_object empty "$new_user_home" "$new_home_id"; fi
+  if [[ -f $record/absent ]]; then
+    while IFS= read -r -d '' candidate; do
+      [[ ! -L $candidate ]] || die "安装期间出现符号链接：$candidate"
+      if [[ -d $candidate ]]; then
+        record_object empty "$candidate"
+      elif [[ -f $candidate ]]; then
+        record_object file "$candidate"
+      fi
+    done < "$record/absent"
+  fi
+  record_object file "$credentials"
+  record_object file "$install_log"
+  if (( ! secondary )) && [[ -e $svc_config ]]; then record_object file "$svc_config"; fi
+  if [[ -f $record/restore-profile ]]; then
+    if [[ -z $new_user_home ]]; then record_object account-home "$planned_home"; fi
+    if [[ -f $planned_home/.bash_profile ]]; then
+      runuser -u dmdba -- sha256sum -- "$planned_home/.bash_profile" | cut -d' ' -f1 > "$record/profile.sha256"
+    fi
+  fi
+  if (( added_auth_member )); then
+    getent group dmdba | cut -d: -f3 > "$record/auth-group"
+    printf '%s\n' "$made_auth_group" >> "$record/auth-group"
+  fi
+  printf '2\n' > "$record/version"
+  record_checksums > "$record/complete.pending"
+  mv -- "$record/complete.pending" "$record/complete"
+}
+
+# src/install/database.sh
+xml_text() {
+  printf '%s' "$1" | sed 's/\&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'
+}
+
+write_credentials() {
+  (umask 077; set -C; : > "$credentials")
+  made_credentials=1
+  printf 'SYSDBA=%s\nSYSAUDITOR=%s\n' "$dba" "$auditor" > "$credentials"
+}
+
+write_install_config() {
+  config=$(mktemp /run/dm8-install.XXXXXXXX)
+  cat > "$config" <<XML
+<?xml version="1.0" encoding="UTF-8"?>
+<DATABASE>
+  <LANGUAGE>en</LANGUAGE>
+  <TIME_ZONE>+08:00</TIME_ZONE>
+  <INSTALL_TYPE>0</INSTALL_TYPE>
+  <INSTALL_PATH>$(xml_text "$home")</INSTALL_PATH>
+  <INIT_DB>N</INIT_DB>
+  <CREATE_DB_SERVICE>N</CREATE_DB_SERVICE>
+  <STARTUP_DB_SERVICE>N</STARTUP_DB_SERVICE>
+</DATABASE>
+XML
+  chown dmdba "$config"
+}
+
+install_database() {
+  stage='安装软件并初始化数据库'
+  report "${stage}：$DB_NAME"
+  local vendor_tmpdir=$media_dir/installer
+  mkdir -m 0700 -- "$vendor_tmpdir"
+  chown dmdba:dinstall "$vendor_tmpdir"
+  runuser -u dmdba -- test -w "$vendor_tmpdir" &&
+    runuser -u dmdba -- test -x "$vendor_tmpdir" ||
+    die "dmdba 无法写入专用安装临时目录：$vendor_tmpdir，请检查 DM_INSTALL_TMPDIR 及其上级目录权限"
+  runuser -u dmdba -- env DM_INSTALL_TMPDIR="$vendor_tmpdir" TMPDIR="$vendor_tmpdir" "$media" -q "$config"
+  # 建库参数由 dminit 读取。部分介质会忽略安装 XML 中的 AUTO_ADJ_PARA。
+  rm -f -- "$config"
+  config=$(mktemp /run/dm8-install.XXXXXXXX)
+  cat > "$config" <<CTL
+DB_NAME=$DB_NAME
+SYSTEM_PATH=$data
+PAGE_SIZE=$PAGE_SIZE
+EXTENT_SIZE=$EXTENT_SIZE
+CHARSET=$CHARSET
+CASE_SENSITIVE=$CASE_SENSITIVE
+AUTO_ADJ_PARA=$AUTO_ADJ_PARA
+${LOG_SIZE:+LOG_SIZE=$LOG_SIZE}
+SYSDBA_PWD=$dba
+SYSAUDITOR_PWD=$auditor
+[$INSTANCE_NAME]
+PORT_NUM=$PORT_NUM
+CTL
+  chown dmdba "$config"
+  runuser -u dmdba -- env LD_LIBRARY_PATH="$home/bin" "$home/bin/dminit" "CONTROL=$config"
   if (( secondary )); then
     # 厂商安装器会修改共享账户的环境，附加实例安装后立即恢复。
-    restore_login_profile "$record" "$planned_home"
+    restore_saved_profile
     rm -- "$record/restore-profile"
   fi
+}
 
+configure_login_environment() {
   stage='配置 dmdba 登录环境'
   env_file=$home/dm8-env.sh
   # 用 Bash 转义写入登录脚本的路径。写操作由文件所属账户执行。
@@ -1076,149 +1309,7 @@ ENV
   fi
 }
 
-# --- src/install/record.sh ---
-# 记录目录由 root 创建。文件路径以 NUL 分隔，卸载器不执行记录中的内容。
-begin_record() {
-  local candidate parent
-  mkdir -m 0700 -- "$record"
-  made_record=1
-  if (( secondary )); then return 0; fi
-  for candidate in /tmp/hsperfdata_dmdba /var/mail/dmdba /var/spool/mail/dmdba; do
-    parent=$(realpath -e -- "$(dirname -- "$candidate")") || continue
-    candidate=$parent/${candidate##*/}
-    if [[ ! -e $candidate && ! -L $candidate ]]; then
-      printf '%s\0' "$candidate" >> "$record/absent"
-    fi
-  done
-}
-
-record_object() {
-  local kind=$1 target=$2 identity
-  [[ -e $target && ! -L $target ]] || return 1
-  identity=$(object_identity "$target")
-  printf '%s\0%s\0%s\0' "$kind" "$identity" "$target" >> "$record/objects"
-}
-
-record_install_objects() {
-  local entry directory candidate
-  for entry in "${owned_dirs[@]}"; do
-    directory=${entry#* }
-    [[ $(object_identity "$directory") == "${entry%% *}" ]] || die "目录已改变：$directory"
-    record_object tree "$directory"
-  done
-  for directory in ${parent_dirs[@]+"${parent_dirs[@]}"}; do
-    record_object empty "$directory"
-  done
-  if [[ -n $new_user_home ]]; then record_object tree "$new_user_home"; fi
-  if [[ -f $record/absent ]]; then
-    while IFS= read -r -d '' candidate; do
-      [[ ! -L $candidate ]] || die "安装期间出现符号链接：$candidate"
-      if [[ -d $candidate ]]; then
-        record_object empty "$candidate"
-      elif [[ -f $candidate ]]; then
-        record_object file "$candidate"
-      fi
-    done < "$record/absent"
-  fi
-  record_object file "$credentials"
-  record_object file "$install_log"
-  if (( ! secondary )) && [[ -e $svc_config ]]; then record_object file "$svc_config"; fi
-  if [[ -f $record/restore-profile ]]; then
-    record_object account-home "$planned_home"
-    if [[ -f $planned_home/.bash_profile ]]; then
-      runuser -u dmdba -- sha256sum -- "$planned_home/.bash_profile" | cut -d' ' -f1 > "$record/profile.sha256"
-    fi
-  fi
-}
-
-complete_record() {
-  printf '%s\0' "$INSTANCE_NAME" "$DB_NAME" "$home" "$data" "$planned_home" > "$record/layout"
-  getent passwd dmdba > "$record/account"
-  getent group dinstall | cut -d: -f3 > "$record/gid"
-  if (( made_user )); then : > "$record/remove-user"; fi
-  if (( made_group )); then : > "$record/remove-group"; fi
-  record_install_objects
-  (cd -- "$record" && sha256sum layout objects account gid > complete)
-  if (( added_auth_member )); then
-    # 共享账户归主安装记录管理，最后卸载主实例时才撤销成员关系。
-    getent group dmdba | cut -d: -f3 > "$record/auth-group.pending"
-    printf '%s\n' "$made_auth_group" >> "$record/auth-group.pending"
-    mv -- "$record/auth-group.pending" "$registry/auth-group"
-  fi
-}
-
-# --- src/install/database.sh ---
-generate_password() {
-  local random
-
-  random=$(od -An -tx1 -N16 /dev/urandom | tr -d '[:space:]') || return 1
-  [[ $random =~ ^[a-f0-9]{32}$ ]] || return 1
-  printf 'Dm8_%s' "$random"
-}
-
-write_credentials() {
-  (umask 077; set -C; : > "$credentials")
-  made_credentials=1
-  printf 'SYSDBA=%s\nSYSAUDITOR=%s\n' "$dba" "$auditor" > "$credentials"
-}
-
-xml_text() {
-  printf '%s' "$1" | sed 's/\&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'
-}
-
-write_install_config() {
-  config=$(mktemp /run/dm8-install.XXXXXXXX)
-  cat > "$config" <<XML
-<?xml version="1.0" encoding="UTF-8"?>
-<DATABASE>
-  <LANGUAGE>en</LANGUAGE>
-  <TIME_ZONE>+08:00</TIME_ZONE>
-  <INSTALL_TYPE>0</INSTALL_TYPE>
-  <INSTALL_PATH>$(xml_text "$home")</INSTALL_PATH>
-  <INIT_DB>N</INIT_DB>
-  <CREATE_DB_SERVICE>N</CREATE_DB_SERVICE>
-  <STARTUP_DB_SERVICE>N</STARTUP_DB_SERVICE>
-</DATABASE>
-XML
-  chown dmdba "$config"
-}
-
-install_software() {
-  write_install_config
-  stage='安装软件并初始化数据库'
-  report "${stage}：$DB_NAME"
-  local vendor_tmpdir=$media_dir/installer
-  mkdir -m 0700 -- "$vendor_tmpdir"
-  chown dmdba:dinstall "$vendor_tmpdir"
-  runuser -u dmdba -- test -w "$vendor_tmpdir" &&
-    runuser -u dmdba -- test -x "$vendor_tmpdir" ||
-    die "dmdba 无法写入专用安装临时目录：$vendor_tmpdir，请检查 DM_INSTALL_TMPDIR 及其上级目录权限"
-  runuser -u dmdba -- env DM_INSTALL_TMPDIR="$vendor_tmpdir" TMPDIR="$vendor_tmpdir" "$media" -q "$config"
-}
-
-initialize_database() {
-  # 建库参数由 dminit 读取。部分介质会忽略安装 XML 中的 AUTO_ADJ_PARA。
-  rm -f -- "$config"
-  config=$(mktemp /run/dm8-install.XXXXXXXX)
-  cat > "$config" <<CTL
-DB_NAME=$DB_NAME
-SYSTEM_PATH=$data
-PAGE_SIZE=$PAGE_SIZE
-EXTENT_SIZE=$EXTENT_SIZE
-CHARSET=$CHARSET
-CASE_SENSITIVE=$CASE_SENSITIVE
-AUTO_ADJ_PARA=$AUTO_ADJ_PARA
-${LOG_SIZE:+LOG_SIZE=$LOG_SIZE}
-SYSDBA_PWD=$dba
-SYSAUDITOR_PWD=$auditor
-[$INSTANCE_NAME]
-PORT_NUM=$PORT_NUM
-CTL
-  chown dmdba "$config"
-  runuser -u dmdba -- env LD_LIBRARY_PATH="$home/bin" "$home/bin/dminit" "CONTROL=$config"
-}
-
-# --- src/install/services.sh ---
+# src/install/services.sh
 start_services() {
   stage='注册和启动服务'
   report "正在注册并启动 $unit"
@@ -1229,6 +1320,8 @@ start_services() {
   fi
   ini=$data/$DB_NAME/dm.ini
   [[ -s $ini ]] || die "未生成实例配置：$ini"
+  check_ini_name "$ini" "$INSTANCE_NAME"
+  [[ $(ini_setting "$ini" PORT_NUM) == "$PORT_NUM" ]] || die "建库后的 PORT_NUM 与预期不符：$ini"
   registration_started=1
   bash "$home/script/root/dm_service_installer.sh" -t dmserver -p "$INSTANCE_NAME" -dm_ini "$ini"
   systemctl daemon-reload
@@ -1248,14 +1341,10 @@ wait_for_service() {
   die "60 秒内未确认服务就绪，请检查 journalctl -u $unit 和 $home/log"
 }
 
-run_disql() {
-  runuser -u dmdba -- env LD_LIBRARY_PATH="$home/bin" "$home/bin/disql" /nolog
-}
-
 enable_local_osauth() {
   stage='配置本机操作系统认证'
   report "正在为 $INSTANCE_NAME 启用本机 SYSDBA 认证并验证登录"
-  run_disql >/dev/null <<SQL || die "写入本机认证参数失败"
+  runuser -u dmdba -- env LD_LIBRARY_PATH="$home/bin" "$home/bin/disql" /nolog >/dev/null <<SQL || die "写入本机认证参数失败"
 WHENEVER SQLERROR EXIT 1
 CONNECT SYSDBA/"$dba"@127.0.0.1:$PORT_NUM
 SP_SET_PARA_VALUE(2, 'ENABLE_LOCAL_OSAUTH', 1);
@@ -1268,7 +1357,7 @@ SQL
 verify_local_osauth() {
   local result
   stage='验证本机 SYSDBA 登录'
-  result=$(run_disql <<SQL
+  result=$(runuser -u dmdba -- env LD_LIBRARY_PATH="$home/bin" "$home/bin/disql" /nolog <<SQL
 WHENEVER SQLERROR EXIT 1
 CONNECT /@localhost:$PORT_NUM AS SYSDBA
 SELECT 'DM8_OS_' || 'AUTH_OK' FROM DUAL WHERE USER = 'SYSDBA';
@@ -1285,7 +1374,7 @@ expire_passwords() {
   for account in SYSAUDITOR SYSDBA; do
     password=$auditor
     [[ $account != SYSDBA ]] || password=$dba
-    run_disql >/dev/null <<SQL || die "设置 $account 初始密码过期失败"
+    runuser -u dmdba -- env LD_LIBRARY_PATH="$home/bin" "$home/bin/disql" /nolog >/dev/null <<SQL || die "设置 $account 初始密码过期失败"
 WHENEVER SQLERROR EXIT 1
 CONNECT $account/"$password"@127.0.0.1:$PORT_NUM
 ALTER USER "$account" PASSWORD EXPIRE;
@@ -1294,29 +1383,30 @@ SQL
   done
 }
 
-# --- src/install/main.sh ---
-preflight() {
-  validate_settings "$@"
-  read_os_release
-  [[ -d /run/systemd/system ]] || die "需要正在运行的 systemd"
-  command -v systemctl >/dev/null || die "找不到 systemctl，请检查当前系统的 systemd 安装"
-  select_package_manager
-  check_base_dependencies "$@"
-  open_install_log
-  detect_platform
-  select_media "$@"
-  check_media_platform
-  check_selected_media
+# src/install/main.sh
+report_install_target() {
+  report '' '【安装目标】' \
+    "  主机平台：$os_id${version:+ $version} / $cpu" \
+    "  安装介质：$image" \
+    "  数据库名：$DB_NAME" \
+    "  实例名称：$INSTANCE_NAME" \
+    "  监听端口：$PORT_NUM" \
+    "  软件目录：$home" \
+    "  数据目录：$data"
+}
 
-  resolve_directories
-  check_cpu_memory
-  check_space "$(((download_bytes + 1048575) / 1048576))"
-  if (( check_only )); then
-    case $media_type in
-      zip) ensure_dependencies unzip:unzip ;;
-      iso) check_mount_dependencies ;;
-    esac
-  fi
+report_instance() {
+  # 凭据只追加到本次安装的私有日志。
+  printf '\n[本次安装生成的初始密码（明文）]\nSYSDBA=%s\nSYSAUDITOR=%s\n' "$dba" "$auditor" >> "$install_log"
+  report '' '【连接与维护】' \
+    "  操作系统登录：sudo -H -u dmdba /bin/bash -l" \
+    "  加载本实例环境：$env_command" \
+    "  本机认证登录：disql /@localhost:$PORT_NUM as sysdba" \
+    "  本机连接：127.0.0.1:$PORT_NUM" \
+    "  服务状态：systemctl status $unit" \
+    "  配置文件：$ini" \
+    "  初始密码文件：$credentials（首次登录请改密）" \
+    "  安装日志：$install_log（含初始密码）"
 }
 
 main() {
@@ -1331,7 +1421,8 @@ main() {
   preflight "$@"
   if (( ! check_only )); then
     report "已完成平台与资源预检：$os_id $version / $cpu"
-    acquire_lock '另一个安装进程正在运行'
+    exec 9</run/lock
+    flock -n 9 || die "另一个安装或卸载进程正在运行"
   fi
   check_install_target
   report_install_target
@@ -1339,10 +1430,7 @@ main() {
     report '预检结束，本次未执行安装。'
     return 0
   fi
-  execute_install
-}
 
-execute_install() {
   begin_install
   prepare_media
 
@@ -1351,9 +1439,9 @@ execute_install() {
   save_profile
   prepare_directories
   write_credentials
+  write_install_config
 
-  install_software
-  initialize_database
+  install_database
   configure_login_environment
   start_services
   wait_for_service
@@ -1362,6 +1450,16 @@ execute_install() {
   verify_local_osauth
   report_instance
   complete_record
+}
+
+on_exit() {
+  local rc=$1
+
+  if (( rollback_armed )); then
+    finish "$rc"
+  elif (( rc )) && [[ -n $install_log ]]; then
+    report "预检失败（退出码 $rc），详情见 $install_log"
+  fi
 }
 
 {

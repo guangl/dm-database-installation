@@ -11,6 +11,8 @@ check_target_paths() {
   for target in "$DM_INSTALL_DIR" "$DM_DATA_DIR"; do
     [[ $target == /* && $target != *$'\n'* && $target != *$'\r'* && $target != *'#'* ]] || die "安装路径须为不含换行或 # 的绝对路径：$target"
     canonical=$(realpath -m -- "$target") || die "无法解析路径：$target"
+    [[ $canonical != *$'\n'* && $canonical != *$'\r'* && $canonical != *'#'* ]] ||
+      die "实际安装路径含有换行或 #：$canonical"
     ancestor=$target
     while [[ $ancestor != / && ! -e $ancestor && ! -L $ancestor ]]; do ancestor=$(dirname -- "$ancestor"); done
     [[ ! -L $target && ! -e $canonical ]] || die "路径已存在：$target"
@@ -22,28 +24,51 @@ check_target_paths() {
 }
 
 check_neighbor() {
-  local saved=$1 target existing port
-  local requested_home=$home requested_data=$data
-  local instance db home data account_home
-  [[ ! -L $saved && -f $saved/complete && ! -e $saved/removing ]] || die "安装记录不完整：$saved"
-  verify_record_checksum "$saved" || die "安装记录校验失败：$saved"
-  read_layout "$saved" || die "无法读取安装记录：$saved"
+  local proposed_home=$home proposed_data=$data
+  # read_layout 在本函数的局部作用域中读取邻居，保留本次安装的目标。
+  local record=$1 instance db home data account_home target existing port ini
+  [[ ! -e $record/removing ]] || die "安装记录正在卸载：$record"
+  verify_record
+  read_layout
   [[ $INSTANCE_NAME != "$instance" ]] || die "实例名已存在：$instance"
-  for target in "$requested_home" "$requested_data"; do
+  for target in "$proposed_home" "$proposed_data"; do
     for existing in "$home" "$data"; do
       [[ $target != "$existing" && $target != "$existing/"* && $existing != "$target/"* ]] ||
         die "目标目录与已有实例重叠：$target"
     done
   done
-  port=$(awk -F= 'toupper($1) ~ /^[[:space:]]*PORT_NUM[[:space:]]*$/ {print $2+0; exit}' "$data/$db/dm.ini") || die "无法读取已有实例配置：$instance"
+  ini=$data/$db/dm.ini
+  check_ini_name "$ini" "$instance"
+  port=$(ini_setting "$ini" PORT_NUM) || die "已有实例 $instance 的 PORT_NUM 缺失或重复"
+  valid_port "$port" || die "已有实例 $instance 的 PORT_NUM 无效"
   [[ $port != "$PORT_NUM" ]] || die "TCP $PORT_NUM 已分配给 $instance"
 }
 
-resolve_install_record() {
-  local saved
+check_shared_account() {
+  local current gid groups
+  current=$(getent passwd dmdba) && [[ $current == "$(cat "$registry/account")" ]] ||
+    die '共享账户 dmdba 缺失或已改变'
+  gid=$(getent group dinstall | cut -d: -f3) && [[ $gid == "$(cat "$registry/gid")" ]] ||
+    die '共享组 dinstall 缺失或已改变'
+  check_dmdba
+  groups=$(id -Gn dmdba) && [[ " $groups " == *" dmdba "* ]] ||
+    die '共享账户 dmdba 的认证组成员关系已改变'
+  if [[ -f $registry/auth-group ]]; then
+    gid=$(getent group dmdba | cut -d: -f3) && [[ $gid == "$(head -1 "$registry/auth-group")" ]] ||
+      die '共享认证组 dmdba 缺失或已改变'
+  fi
+}
+
+check_install_target() {
+  local check_unit listeners state
+
+  unit="DmService${INSTANCE_NAME}.service"
+  registry=/var/lib/dm8-standalone-install
   record=$registry
   secondary=0
   credentials=/root/dm8-initial-passwords
+  svc_config=/etc/dm_svc.conf
+  check_target_paths
   if [[ -d $registry && ! -L $registry && ! -x $registry ]]; then
     incomplete_check "安装记录 $registry"
   elif [[ -e $registry || -L $registry ]]; then
@@ -51,18 +76,21 @@ resolve_install_record() {
     secondary=1
     record=$registry/$INSTANCE_NAME.install
     credentials=$credentials-$INSTANCE_NAME
+    local saved
     if [[ -n ${ZSH_VERSION:-} ]]; then setopt localoptions nonomatch; fi
     for saved in "$registry" "$registry"/*.install; do
       [[ -e $saved || -L $saved ]] || continue
       check_neighbor "$saved"
     done
+    check_shared_account
   fi
-}
 
-check_target_services() {
-  local check_unit state
-  unit="DmService${INSTANCE_NAME}.service"
-  svc_config=/etc/dm_svc.conf
+  if [[ ! -x ${credentials%/*} ]]; then
+    incomplete_check "凭据路径 $credentials"
+  elif [[ -e $credentials || -L $credentials ]]; then
+    die "路径已存在：$credentials"
+  fi
+
   for check_unit in "$unit" DmAPService.service; do
     if state=$(unit_state "$check_unit"); then
       if (( secondary )) && [[ $check_unit == DmAPService.service ]]; then
@@ -79,13 +107,6 @@ check_target_services() {
   elif [[ ! -d $registry || -x $registry ]]; then
     [[ ! -e $svc_config && ! -L $svc_config ]] || die "检测到已有达梦系统配置：$svc_config"
   fi
-}
-
-check_install_target() {
-  local listeners
-  check_target_paths
-  resolve_install_record
-  check_target_services
   if listeners=$(ss -H -ltn "sport = :$PORT_NUM"); then
     [[ -z $listeners ]] || die "TCP $PORT_NUM 已被占用"
   else

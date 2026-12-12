@@ -1,7 +1,19 @@
+check_dmdba() {
+  local uid primary
+  uid=$(id -u dmdba) && primary=$(id -gn dmdba) &&
+    [[ $uid =~ $digits && $uid != 0 && $primary == dinstall ]] ||
+    die "请核对 dmdba 账户和主组 dinstall"
+}
+
 prepare_account() {
   local user_home spool dmdba_home
 
   stage='准备账户和安装目录'
+  # 下载期间共享账户可能发生变化，附加实例只复用已登记账户。
+  if (( secondary )); then
+    check_shared_account
+    return 0
+  fi
   if ! getent group dinstall >/dev/null; then
     groupadd dinstall
     made_group=1
@@ -17,10 +29,12 @@ prepare_account() {
     fi
     useradd -m -d "$user_home" -g dinstall -s /bin/bash dmdba
     made_user=1
+    if [[ -n $new_user_home ]]; then
+      new_home_id=$(object_identity "$new_user_home") || die '无法核对新建的账户主目录'
+    fi
   fi
-  [[ $(id -gn dmdba) == dinstall && $(id -u dmdba) != 0 ]] || die "请核对 dmdba 账户和主组 dinstall"
+  check_dmdba
   if [[ " $(id -Gn dmdba) " != *" dmdba "* ]]; then
-    [[ ! -e $registry/auth-group ]] || die "共享认证组成员已发生变化，请核对 dmdba 账户"
     if ! getent group dmdba >/dev/null; then
       groupadd dmdba
       made_auth_group=1
@@ -33,43 +47,40 @@ prepare_account() {
   [[ $dmdba_home == "$planned_home" ]] || die "账户主目录在预检后发生变化"
 }
 
-save_profile() {
-  [[ -z $new_user_home ]] || return 0
-  local profile=$planned_home/.bash_profile
-  [[ ! -L $profile ]] || die "无法记录符号链接：$profile"
-  if [[ -e $profile ]]; then
-    [[ -f $profile && $(stat -c %h -- "$profile") == 1 ]] || die "无法记录账户配置：$profile"
-    runuser -u dmdba -- tar -C "$planned_home" -cf - .bash_profile > "$record/profile.tar"
-  fi
-  : > "$record/restore-profile"
+make_parents() {
+  local directory=$1 identity
+
+  [[ ! -d $directory ]] || return 0
+  make_parents "$(dirname -- "$directory")"
+  mkdir -- "$directory"
+  # 新目录放在队首，回退时先移除子目录，再用 rmdir 清理空的父目录。
+  identity=$(object_identity "$directory")
+  parent_dirs=("$identity $directory" ${parent_dirs[@]+"${parent_dirs[@]}"})
 }
 
-configure_login_environment() {
-  local env_file
-  if (( secondary )); then
-    # 厂商安装器会修改共享账户的环境，附加实例安装后立即恢复。
-    restore_login_profile "$record" "$planned_home"
-    rm -- "$record/restore-profile"
-  fi
+make_install_dir() {
+  local directory=$1 identity
 
-  stage='配置 dmdba 登录环境'
-  env_file=$home/dm8-env.sh
-  # 用 Bash 转义写入登录脚本的路径。写操作由文件所属账户执行。
-  env_command=$(bash -c 'printf "source %q" "$1"' bash "$env_file")
-  {
-    bash -c 'printf "export DM_HOME=%q\n" "$1"' bash "$home"
-    cat <<'ENV'
-case ${PATH:-}: in
-  "$DM_HOME/bin:"*) ;;
-  *) export PATH="$DM_HOME/bin${PATH:+:$PATH}" ;;
-esac
-case ${LD_LIBRARY_PATH:-}: in
-  "$DM_HOME/bin:"*) ;;
-  *) export LD_LIBRARY_PATH="$DM_HOME/bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ;;
-esac
-ENV
-  } | runuser -u dmdba -- bash -c 'set -C; cat > "$1"' bash "$env_file"
-  if (( ! secondary )); then
-    printf '\n%s\n' "$env_command" | runuser -u dmdba -- bash -c 'cat >> "$1"' bash "$planned_home/.bash_profile"
+  make_parents "$(dirname -- "$directory")"
+  mkdir -m 0750 -- "$directory"
+  identity=$(object_identity "$directory")
+  owned_dirs=("$identity $directory" ${owned_dirs[@]+"${owned_dirs[@]}"})
+  chown dmdba:dinstall "$directory"
+}
+
+prepare_directories() {
+  local target
+
+  [[ $(realpath -m -- "$DM_INSTALL_DIR") == "$home" &&
+     $(realpath -m -- "$DM_DATA_DIR") == "$data" ]] || die '安装路径在预检后发生变化'
+  for target in "$home" "$data" "$credentials"; do
+    [[ ! -e $target && ! -L $target ]] || die "路径已存在，请核对已有安装：$target"
+  done
+  cd /
+  runuser -u dmdba -- test -x "$media" || die "dmdba 无法执行安装介质，请检查挂载选项和目录权限"
+
+  make_install_dir "$home"
+  if [[ $data != "$home/"* ]]; then
+    make_install_dir "$data"
   fi
 }

@@ -5,7 +5,7 @@ require 'open3'
 
 # 直接加载选包逻辑，向标准输入传入目录快照，不访问下载站。
 class MediaTest < Minitest::Test
-  CATALOG = File.expand_path('../src/install/catalog.sh', __dir__)
+  CATALOG = File.expand_path('../src/install/selection.sh', __dir__)
   RH7 = "X86\trhel7\thttps://download.dameng.com/eco/adapter/DM8/rh7.zip\n"
   CENTOS7 = "X86\tcentos7\thttps://download.dameng.com/eco/adapter/DM8/centos7.zip\n"
   RESOLVE = <<~'SH'

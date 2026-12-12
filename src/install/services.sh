@@ -8,6 +8,8 @@ start_services() {
   fi
   ini=$data/$DB_NAME/dm.ini
   [[ -s $ini ]] || die "未生成实例配置：$ini"
+  check_ini_name "$ini" "$INSTANCE_NAME"
+  [[ $(ini_setting "$ini" PORT_NUM) == "$PORT_NUM" ]] || die "建库后的 PORT_NUM 与预期不符：$ini"
   registration_started=1
   bash "$home/script/root/dm_service_installer.sh" -t dmserver -p "$INSTANCE_NAME" -dm_ini "$ini"
   systemctl daemon-reload
@@ -27,14 +29,10 @@ wait_for_service() {
   die "60 秒内未确认服务就绪，请检查 journalctl -u $unit 和 $home/log"
 }
 
-run_disql() {
-  runuser -u dmdba -- env LD_LIBRARY_PATH="$home/bin" "$home/bin/disql" /nolog
-}
-
 enable_local_osauth() {
   stage='配置本机操作系统认证'
   report "正在为 $INSTANCE_NAME 启用本机 SYSDBA 认证并验证登录"
-  run_disql >/dev/null <<SQL || die "写入本机认证参数失败"
+  runuser -u dmdba -- env LD_LIBRARY_PATH="$home/bin" "$home/bin/disql" /nolog >/dev/null <<SQL || die "写入本机认证参数失败"
 WHENEVER SQLERROR EXIT 1
 CONNECT SYSDBA/"$dba"@127.0.0.1:$PORT_NUM
 SP_SET_PARA_VALUE(2, 'ENABLE_LOCAL_OSAUTH', 1);
@@ -47,7 +45,7 @@ SQL
 verify_local_osauth() {
   local result
   stage='验证本机 SYSDBA 登录'
-  result=$(run_disql <<SQL
+  result=$(runuser -u dmdba -- env LD_LIBRARY_PATH="$home/bin" "$home/bin/disql" /nolog <<SQL
 WHENEVER SQLERROR EXIT 1
 CONNECT /@localhost:$PORT_NUM AS SYSDBA
 SELECT 'DM8_OS_' || 'AUTH_OK' FROM DUAL WHERE USER = 'SYSDBA';
@@ -64,7 +62,7 @@ expire_passwords() {
   for account in SYSAUDITOR SYSDBA; do
     password=$auditor
     [[ $account != SYSDBA ]] || password=$dba
-    run_disql >/dev/null <<SQL || die "设置 $account 初始密码过期失败"
+    runuser -u dmdba -- env LD_LIBRARY_PATH="$home/bin" "$home/bin/disql" /nolog >/dev/null <<SQL || die "设置 $account 初始密码过期失败"
 WHENEVER SQLERROR EXIT 1
 CONNECT $account/"$password"@127.0.0.1:$PORT_NUM
 ALTER USER "$account" PASSWORD EXPIRE;

@@ -11,6 +11,10 @@ mkdir "$DM_INSTALL_TMPDIR/DMInstall"
 printf '%s\n' "$DM_INSTALL_TMPDIR" > "$ROOT/vendor-tmp-used"
 echo vendor-install-detail
 cp "$2" "$ROOT/observed.xml"
+if [ "$SCENARIO" = home_failure ]; then
+  echo keep > "$ROOT/dmdba/backup.sql"
+  exit 21
+fi
 [ "$SCENARIO" != media_failure ] || exit 21
 mkdir -p "$DM_PATH/bin" "$ROOT/javatmp"
 cat > "$DM_PATH/bin/dminit" <<'INIT'
@@ -22,6 +26,8 @@ data=$(sed -n 's/^SYSTEM_PATH=//p' "$ctl")
 db=$(sed -n 's/^DB_NAME=//p' "$ctl")
 instance=$(sed -n 's/^\[\(.*\)\]$/\1/p' "$ctl")
 port=$(sed -n 's/^PORT_NUM=//p' "$ctl")
+if [ "$SCENARIO" = wrong_init_port ]; then port=9000; fi
+if [ "$SCENARIO" = wrong_init_name ]; then instance=OTHER; fi
 mkdir -p "$data/$db"
 printf 'INSTANCE_NAME = %s\nPORT_NUM = %s\n' "$instance" "$port" > "$data/$db/dm.ini"
 INIT

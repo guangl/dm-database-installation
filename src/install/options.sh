@@ -1,3 +1,8 @@
+# 在使用 systemd 的全新 Linux 主机上部署一个 DM8 实例。
+# 本脚本仅适用于开发环境，禁止用于生产环境。
+# 整段解析完成后才执行，管道传输中断时不会开始安装。
+
+set -euo pipefail
 set +x
 # 保留原始标准错误。安装输出重定向到日志后，report 仍可向终端显示进度。
 exec 3>&2
@@ -5,6 +10,7 @@ install_log=''
 stage='预检'
 digits='^[0-9]+$'
 rollback_armed=0
+script_name=$0
 
 # 可直接修改默认值，或以 sudo env 传入同名变量。
 DM_INSTALL_DIR=${DM_INSTALL_DIR:-}    # 留空使用 dmdba 主目录下的 dmdbms
@@ -62,13 +68,18 @@ open_install_log() {
   fi
 }
 
+valid_port() {
+  local pattern='^[1-9][0-9]{0,4}$'
+  [[ $1 =~ $pattern ]] && (( $1 <= 65535 ))
+}
+
 validate_settings() {
-  local valid_port valid_log
+  local valid_name valid_log
 
   [[ $# -le 1 ]] || die "用法：$script_name [--check] [--force] [DMInstall.bin 或 ISO 路径]"
-  valid_port='^[1-9][0-9]{0,4}$'
-  [[ $DB_NAME =~ $instance_name_pattern && $INSTANCE_NAME =~ $instance_name_pattern ]] || die "库名和实例名须以字母开头，只含字母、数字、下划线，最多 32 字符"
-  [[ $PORT_NUM =~ $valid_port ]] && (( PORT_NUM <= 65535 )) || die "端口应为 1–65535"
+  valid_name='^[A-Za-z][A-Za-z0-9_]{0,31}$'
+  [[ $DB_NAME =~ $valid_name && $INSTANCE_NAME =~ $valid_name ]] || die "库名和实例名须以字母开头，只含字母、数字、下划线，最多 32 字符"
+  valid_port "$PORT_NUM" || die "端口应为 1–65535"
   # 建库时会把该值写入 dminit 控制文件。本脚本只接受 0（GB18030）和 1（UTF-8）。
   [[ $CHARSET == [01] ]] || die "CHARSET 仅支持 0（GB18030）或 1（UTF-8）"
   [[ $AUTO_ADJ_PARA == [01] ]] || die "AUTO_ADJ_PARA 应为 0 或 1"
@@ -78,29 +89,4 @@ validate_settings() {
     valid_log='^[1-9][0-9]{2,3}$'
     [[ $LOG_SIZE =~ $valid_log ]] && (( LOG_SIZE >= 256 && LOG_SIZE <= 8192 )) || die "LOG_SIZE 应为 256–8192 MB"
   fi
-}
-
-report_install_target() {
-  report '' '【安装目标】' \
-    "  主机平台：$os_id${version:+ $version} / $cpu" \
-    "  安装介质：$image" \
-    "  数据库名：$DB_NAME" \
-    "  实例名称：$INSTANCE_NAME" \
-    "  监听端口：$PORT_NUM" \
-    "  软件目录：$home" \
-    "  数据目录：$data"
-}
-
-report_instance() {
-  # 凭据只追加到本次安装的私有日志。
-  printf '\n[本次安装生成的初始密码（明文）]\nSYSDBA=%s\nSYSAUDITOR=%s\n' "$dba" "$auditor" >> "$install_log"
-  report '' '【连接与维护】' \
-    "  操作系统登录：sudo -H -u dmdba /bin/bash -l" \
-    "  加载本实例环境：$env_command" \
-    "  本机认证登录：disql /@localhost:$PORT_NUM as sysdba" \
-    "  本机连接：127.0.0.1:$PORT_NUM" \
-    "  服务状态：systemctl status $unit" \
-    "  配置文件：$ini" \
-    "  初始密码文件：$credentials（首次登录请改密）" \
-    "  安装日志：$install_log（含初始密码）"
 }
