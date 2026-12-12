@@ -36,8 +36,10 @@ class UninstallerTest < Minitest::Test
         stop)
           echo "$2" >> "$root/stops"
           if [[ $scenario == changed ]]; then echo 'INSTANCE_NAME = OTHER' > "$DM_DATA_DIR/MYDB/dm.ini"; fi
+          if [[ $scenario == lost_backup ]]; then rm -f "$root/record/profile.tar"; fi
           [[ $scenario != stuck ]] ;;
-        disable|daemon-reload) :;;
+        disable) echo "$2" >> "$root/disabled";;
+        daemon-reload) :;;
         *) return 1;;
       esac
     }
@@ -84,10 +86,12 @@ class UninstallerTest < Minitest::Test
   def invoke(scenario, *args)
     env = {'root' => @root, 'DM_INSTALL_DIR' => @home, 'DM_DATA_DIR' => File.dirname(@data),
            'INSTANCE_NAME' => 'APP', 'DB_NAME' => 'MYDB', 'scenario' => scenario}
-    %w[stat realpath rm rmdir].each do |name|
+    %w[stat realpath rm rmdir mv].each do |name|
       env[name.upcase] = ENV.fetch('PATH').split(':').map { |dir| File.join(dir, "g#{name}") }.find { |p| File.executable?(p) } || name
     end
-    Open3.capture2e(env, 'bash', '-s', '--', *args, stdin_data: @script)
+    env['MV'] = '/usr/bin/false' if scenario == 'move_failure'
+    script = @script.sub('mv -fT', '"$MV" -fT')
+    Open3.capture2e(env, 'bash', '-s', '--', *args, stdin_data: script)
   end
 
   def test_preview_and_remove
@@ -161,6 +165,9 @@ class UninstallerTest < Minitest::Test
 
   def test_configuration_changed_during_stop
     refute invoke('changed', '--yes').last.success?
+    refute File.exist?(File.join(@root, 'disabled'))
+    assert File.exist?(File.join(@root, 'DmServiceAPP.service'))
+    assert File.exist?(File.join(@root, 'DmAPService.service'))
     refute File.exist?(File.join(@record, 'removing-files'))
     assert File.exist?(File.join(@data, 'SYSTEM.DBF'))
   end
@@ -202,6 +209,69 @@ class UninstallerTest < Minitest::Test
     assert File.directory?(File.join(parent, 'other'))
     refute File.exist?(@home)
     refute File.exist?(@record)
+  end
+
+  def test_ambiguous_instance_refused_before_stop
+    ["INSTANCE_NAME = APP\ninstance_name = OTHER", "INSTANCE_NAME=APP\nINSTANCE_NAME=APP",
+     "INSTANCE_NAME=A PP", "INSTANCE_NAME=APP=OTHER"].each do |config|
+      File.write(File.join(@data, 'dm.ini'), config)
+      refute invoke('ok', '--yes').last.success?, config
+    end
+    refute File.exist?(File.join(@root, 'stops'))
+    assert File.exist?(File.join(@data, 'SYSTEM.DBF'))
+  end
+
+  def prepare_profile
+    account = File.join(@root, 'user home')
+    Dir.mkdir(account)
+    @profile = File.join(account, '.bash_profile')
+    File.write(@profile, 'original')
+    @backup = File.join(@record, 'profile.tar')
+    assert system('tar', '-C', account, '-cf', @backup, '.bash_profile')
+    File.write(@profile, 'installed')
+    File.write(File.join(@record, 'profile.sha256'), Digest::SHA256.file(@profile).hexdigest)
+    FileUtils.touch(File.join(@record, 'restore-profile'))
+    File.binwrite(File.join(@record, 'layout'), ['APP', 'MYDB', @home, File.dirname(@data), account, ''].join("\0"))
+    write_objects(account => 'account-home')
+  end
+
+  def test_corrupt_legacy_backup_refused_before_stop
+    prepare_profile
+    File.write(@backup, 'damaged')
+    %w[--check --yes].each { |option| refute invoke('ok', option).last.success? }
+    refute File.exist?(File.join(@root, 'stops'))
+    assert_equal 'installed', File.read(@profile)
+  end
+
+  def test_backup_lost_during_stop
+    prepare_profile
+    refute invoke('lost_backup', '--yes').last.success?
+    refute File.exist?(File.join(@root, 'disabled'))
+    assert_equal 'installed', File.read(@profile)
+  end
+
+  def test_failed_replace_and_manual_recovery
+    prepare_profile
+    refute invoke('move_failure', '--yes').last.success?
+    assert_equal 'installed', File.read(@profile)
+    assert_empty Dir.glob(File.join(File.dirname(@profile), '.dm8-profile.*'))
+    File.write(@profile, 'manual edits')
+    %w[--check --yes].each { |option| refute invoke('ok', option).last.success? }
+    assert_equal 'manual edits', File.read(@profile)
+    assert File.exist?(File.join(@data, 'SYSTEM.DBF'))
+    File.write(@profile, 'installed')
+    out, status = invoke('ok', '--yes')
+    assert status.success?, out
+    assert_equal 'original', File.read(@profile)
+  end
+
+  def test_retry_after_profile_replaced
+    prepare_profile
+    FileUtils.touch(File.join(@record, 'restoring-profile'))
+    File.write(@profile, 'original')
+    out, status = invoke('move_failure', '--yes')
+    assert status.success?, out
+    assert_equal 'original', File.read(@profile)
   end
 
   def test_wrong_instance

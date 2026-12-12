@@ -661,6 +661,28 @@ cleanup_temporary_files() {
   return "$failed"
 }
 
+# 以 dmdba 在同一文件系统解包，成功后再原子替换登录配置。
+restore_profile_archive() {
+  runuser -u dmdba -- bash -c '
+    set -eu
+    cd -- "$1"
+    tmp=$(mktemp -d .dm8-profile.XXXXXXXX)
+    cleanup() { rm -rf -- "$tmp"; }
+    trap cleanup EXIT
+    tar -C "$tmp" -xpf - .bash_profile
+    [[ -f $tmp/.bash_profile && ! -L $tmp/.bash_profile ]]
+    mv -fT -- "$tmp/.bash_profile" .bash_profile
+  ' bash "$1" < "$record/profile.tar"
+}
+
+restore_saved_profile() {
+  if [[ -f $record/profile.absent ]]; then
+    runuser -u dmdba -- rm -f -- "$planned_home/.bash_profile"
+  else
+    restore_profile_archive "$planned_home"
+  fi
+}
+
 rollback_install() {
   local failed=$1 entry directory
 
@@ -705,10 +727,7 @@ rollback_install() {
     done
   fi
   if (( failed == 0 && made_record )) && [[ -f $record/restore-profile ]]; then
-    runuser -u dmdba -- rm -f -- "$planned_home/.bash_profile" || failed=1
-    if [[ -f $record/profile.tar ]]; then
-      runuser -u dmdba -- tar -C "$planned_home" -xpf - < "$record/profile.tar" || failed=1
-    fi
+    restore_saved_profile || failed=1
   fi
   if (( failed == 0 && added_auth_member )); then
     gpasswd -d dmdba dmdba || failed=1
@@ -986,6 +1005,8 @@ save_profile() {
   if [[ -e $profile ]]; then
     [[ -f $profile && $(stat -c %h -- "$profile") == 1 ]] || die "无法记录账户配置：$profile"
     runuser -u dmdba -- tar -C "$planned_home" -cf - .bash_profile > "$record/profile.tar"
+  else
+    : > "$record/profile.absent"
   fi
   : > "$record/restore-profile"
 }
@@ -1032,7 +1053,14 @@ complete_record() {
       runuser -u dmdba -- sha256sum -- "$planned_home/.bash_profile" | cut -d' ' -f1 > "$record/profile.sha256"
     fi
   fi
-  (cd -- "$record" && sha256sum layout objects account gid > complete)
+  (
+    cd -- "$record"
+    set -- layout objects account gid
+    for entry in profile.tar profile.absent profile.sha256; do
+      if [[ -f $entry ]]; then set -- "$@" "$entry"; fi
+    done
+    sha256sum "$@" > complete
+  )
   if (( added_auth_member )); then
     # 共享账户归主安装记录管理，最后卸载主实例时才撤销成员关系。
     getent group dmdba | cut -d: -f3 > "$record/auth-group.pending"
@@ -1095,10 +1123,7 @@ CTL
   runuser -u dmdba -- env LD_LIBRARY_PATH="$home/bin" "$home/bin/dminit" "CONTROL=$config"
   if (( secondary )); then
     # 厂商安装器会修改共享账户的环境，附加实例安装后立即恢复。
-    runuser -u dmdba -- rm -f -- "$planned_home/.bash_profile"
-    if [[ -f $record/profile.tar ]]; then
-      runuser -u dmdba -- tar -C "$planned_home" -xpf - < "$record/profile.tar"
-    fi
+    restore_saved_profile
     rm -- "$record/restore-profile"
   fi
 }

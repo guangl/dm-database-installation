@@ -16,8 +16,10 @@ class InstallerTest < Minitest::Test
   # The simulated server only sees the base commands used by the shell installer.
   SERVER_PATH = File.join(BUILD_DIR, 'bin')
   Dir.mkdir(SERVER_PATH)
-  %w[bash zsh awk cat chmod cp cut date dirname env grep head ln mkdir mv rmdir sed sleep touch tr wc tar].each do |tool|
-    src = ENV.fetch('PATH').split(':').map { |dir| File.join(dir, tool) }.find { |p| File.executable?(p) }
+  %w[bash zsh awk cat chmod cp cut date dirname env grep head ln mkdir mktemp mv rm rmdir sed sleep touch tr wc tar].each do |tool|
+    names = tool == 'mv' ? %w[gmv mv] : [tool]
+    src = names.flat_map { |name| ENV.fetch('PATH').split(':').map { |dir| File.join(dir, name) } }
+               .find { |p| File.executable?(p) }
     File.symlink(src, File.join(SERVER_PATH, tool))
   end
   def self.system_tool(name)
@@ -313,6 +315,14 @@ class InstallerTest < Minitest::Test
           end
           FileUtils.touch('mountinfo')
           env = exercise(shell)
+          if account == 'existing'
+            backup = File.binread('record/profile.tar')
+            File.unlink('record/profile.tar')
+            out, status = uninstall(env, '--check')
+            refute status.success?
+            assert_includes out, '安装记录校验失败'
+            File.binwrite('record/profile.tar', backup)
+          end
           File.write('dmdba/backup.sql', 'keep') if account == 'new_with_files'
           out, status = uninstall(env, '--check')
           assert status.success?, out

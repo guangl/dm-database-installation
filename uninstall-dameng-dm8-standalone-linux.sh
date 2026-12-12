@@ -28,6 +28,11 @@ parse_args() {
   (( $# <= 1 )) || die '只接受一个选项。'
 }
 
+verify_record() {
+  [[ -f $record/complete ]] || die "安装记录不完整：$record"
+  (cd -- "$record" && sha256sum --check --status complete) || die '安装记录校验失败'
+}
+
 read_record() {
   registry=/var/lib/dm8-standalone-install
   record=$registry
@@ -48,8 +53,9 @@ read_record() {
   fi
   [[ -d $record && ! -L $record && $(stat -c '%u:%a' "$record") == 0:700 ]] ||
     die '缺少可信的安装记录。旧版安装请按 README 核对后手动卸载。'
-  [[ -f $record/complete ]] || die "安装记录不完整：$record"
-  (cd -- "$record" && sha256sum --check --status complete) || die '安装记录校验失败'
+  verify_record
+  has_profile_backup=0
+  if [[ -f $record/profile.tar ]]; then has_profile_backup=1; fi
   {
     IFS= read -r -d '' instance && IFS= read -r -d '' db &&
     IFS= read -r -d '' home && IFS= read -r -d '' data && IFS= read -r -d '' account_home
@@ -68,12 +74,16 @@ check_instance() {
     return 0
   fi
   [[ -f $ini && ! -L $ini ]] || die "实例配置无效：$ini"
-  awk -F= -v name="$instance" '
-    toupper($1) ~ /^[[:space:]]*INSTANCE_NAME[[:space:]]*$/ {
-      sub(/[;#].*/, "", $2); gsub(/[[:space:]]/, "", $2); if ($2 == name) found=1
+  awk -v name="$instance" '
+    toupper($0) ~ /^[[:space:]]*INSTANCE_NAME[[:space:]]*=/ {
+      count++
+      sub(/^[^=]*=[[:space:]]*/, "")
+      sub(/[;#].*/, "")
+      sub(/[[:space:]]+$/, "")
+      if ($0 != name) invalid=1
     }
-    END {exit !found}
-  ' "$ini" || die '实例配置与安装记录不符'
+    END {exit (count != 1 || invalid)}
+  ' "$ini" || die '实例配置与安装记录不符，INSTANCE_NAME 必须唯一且匹配'
 }
 
 check_account() {
@@ -166,14 +176,22 @@ preview_services() {
   fi
 }
 
+stop_services() {
+  local file
+  for file in "$server_file" "$ap_file"; do
+    [[ -n $file ]] || continue
+    printf '  正在停止：%s\n' "${file##*/}"
+    systemctl stop "${file##*/}"
+  done
+}
+
 remove_services() {
   local file name state
 
   for file in "$server_file" "$ap_file"; do
     [[ -n $file ]] || continue
     name=${file##*/}
-    printf '  正在停止并注销：%s\n' "$name"
-    systemctl stop "$name"
+    printf '  正在注销：%s\n' "$name"
     systemctl disable "$name"
     rm -f -- "$file"
     systemctl daemon-reload
@@ -235,25 +253,53 @@ process_objects() {
   done < "$record/objects"
 }
 
+# 以 dmdba 在同一文件系统解包，成功后再原子替换登录配置。
+restore_profile_archive() {
+  runuser -u dmdba -- bash -c '
+    set -eu
+    cd -- "$1"
+    tmp=$(mktemp -d .dm8-profile.XXXXXXXX)
+    cleanup() { rm -rf -- "$tmp"; }
+    trap cleanup EXIT
+    tar -C "$tmp" -xpf - .bash_profile
+    [[ -f $tmp/.bash_profile && ! -L $tmp/.bash_profile ]]
+    mv -fT -- "$tmp/.bash_profile" .bash_profile
+  ' bash "$1" < "$record/profile.tar"
+}
+
 check_profile() {
   [[ -f $record/restore-profile ]] || return 0
-  [[ ! -e $record/restoring-profile ]] || return 0
-  local profile=$account_home/.bash_profile hash
-  if [[ -f $record/profile.sha256 ]]; then
+  local profile=$account_home/.bash_profile current=absent original=absent installed=absent
+  profile_restored=0
+  if (( has_profile_backup )); then
+    original=$(runuser -u dmdba -- tar -xOf - .bash_profile < "$record/profile.tar" | sha256sum) ||
+      die '无法读取账户配置备份'
+    original=${original%% *}
+  fi
+  if [[ -e $profile || -L $profile ]]; then
     [[ -f $profile && ! -L $profile ]] || die "账户配置已改变：$profile"
-    hash=$(runuser -u dmdba -- sha256sum -- "$profile")
-    [[ ${hash%% *} == "$(cat "$record/profile.sha256")" ]] || die "账户配置已改变：$profile"
+    current=$(runuser -u dmdba -- sha256sum -- "$profile")
+    current=${current%% *}
+  fi
+  if [[ -f $record/profile.sha256 ]]; then installed=$(cat "$record/profile.sha256"); fi
+  # 只有已恢复到备份内容时才跳过重试，保留中断后用户写入的新配置。
+  if [[ -f $record/restoring-profile && $current == "$original" ]]; then
+    profile_restored=1
   else
-    [[ ! -e $profile && ! -L $profile ]] || die "账户配置已改变：$profile"
+    [[ $current == "$installed" ]] || die "账户配置已改变：$profile"
   fi
 }
 
 restore_profile() {
   [[ -f $record/restore-profile ]] || return 0
-  : > "$record/restoring-profile"
-  runuser -u dmdba -- rm -f -- "$account_home/.bash_profile"
-  if [[ -f $record/profile.tar ]]; then
-    runuser -u dmdba -- tar -C "$account_home" -xpf - < "$record/profile.tar"
+  check_profile
+  if (( ! profile_restored )); then
+    : > "$record/restoring-profile"
+    if (( has_profile_backup )); then
+      restore_profile_archive "$account_home"
+    else
+      runuser -u dmdba -- rm -f -- "$account_home/.bash_profile"
+    fi
   fi
   rm -- "$record/restore-profile"
 }
@@ -282,9 +328,12 @@ main() {
   fi
   : > "$record/removing"
   printf '\n【正在卸载】实例 %s，数据库 %s\n' "$instance" "$db"
-  remove_services
+  stop_services
+  verify_record
   check_instance
   process_objects check > /dev/null
+  check_profile
+  remove_services
   echo '  正在清理安装文件并处理账户配置……'
   restore_profile
   : > "$record/removing-files"
