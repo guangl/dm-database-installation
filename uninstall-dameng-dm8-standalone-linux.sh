@@ -57,15 +57,23 @@ read_record() {
   [[ ${INSTANCE_NAME:-$instance} == "$instance" && ${DB_NAME:-$db} == "$db" &&
      $(realpath -m -- "${DM_INSTALL_DIR:-$home}") == "$home" &&
      $(realpath -m -- "${DM_DATA_DIR:-$data}") == "$data" ]] || die '参数与安装记录不符'
-  if [[ ! -f $record/removing ]]; then
-    awk -F= -v name="$instance" '
-      toupper($1) ~ /^[[:space:]]*INSTANCE_NAME[[:space:]]*$/ {
-        sub(/[;#].*/, "", $2); gsub(/[[:space:]]/, "", $2); if ($2 == name) found=1
-      }
-      END {exit !found}
-    ' "$data/$db/dm.ini" || die '实例配置与安装记录不符'
-  fi
   unit=DmService$instance.service
+}
+
+check_instance() {
+  # 兼容旧版重试记录。仅有停服标记时，数据目录仍在就必须核对配置。
+  local ini=$data/$db/dm.ini
+  if [[ ! -e $ini && ! -L $ini && -f $record/removing &&
+        ( -f $record/removing-files || ( ! -e $data && ! -L $data ) ) ]]; then
+    return 0
+  fi
+  [[ -f $ini && ! -L $ini ]] || die "实例配置无效：$ini"
+  awk -F= -v name="$instance" '
+    toupper($1) ~ /^[[:space:]]*INSTANCE_NAME[[:space:]]*$/ {
+      sub(/[;#].*/, "", $2); gsub(/[[:space:]]/, "", $2); if ($2 == name) found=1
+    }
+    END {exit !found}
+  ' "$ini" || die '实例配置与安装记录不符'
 }
 
 check_account() {
@@ -191,7 +199,9 @@ remove_object() (
      $(stat -c '%d:%i' -- "$leaf") == "$identity" ]] || die "对象已改变：$target"
   case $kind in
     tree) rm -rf --one-file-system -- "$leaf" ;;
-    empty) rmdir -- "$leaf" ;;
+    empty)
+      rmdir --ignore-fail-on-non-empty -- "$leaf"
+      if [[ -d $leaf ]]; then printf '  保留非空目录：%s\n' "$target"; fi ;;
     file) rm -f -- "$leaf" ;;
   esac
 )
@@ -204,6 +214,8 @@ process_objects() {
     if [[ ! -e $target && ! -L $target ]]; then continue; fi
     [[ $(realpath -e -- "$target") == "$target" && $(stat -c '%d:%i' -- "$target") == "$identity" ]] ||
       die "对象已被替换：$target"
+    # 旧记录把新建账户的整个主目录标为 tree，也只允许清理空目录。
+    if [[ $kind == tree && $target == "$account_home" ]]; then kind=empty; fi
     case $kind in
       tree|empty) check_mounts "$target" ;;
       file|account-home) ;;
@@ -212,7 +224,7 @@ process_objects() {
     if [[ $action == check ]]; then
       case $kind in
         tree) label='删除目录及其内容' ;;
-        empty) label='移除空目录' ;;
+        empty) label='仅在目录为空时移除' ;;
         file) label='删除文件' ;;
         account-home) label='核对账户主目录' ;;
       esac
@@ -252,6 +264,7 @@ main() {
   exec 9</run/lock
   flock -n 9 || die '另一个安装或卸载进程正在运行'
   read_record
+  check_instance
   check_account
   check_shared_services
   preview_services
@@ -270,9 +283,11 @@ main() {
   : > "$record/removing"
   printf '\n【正在卸载】实例 %s，数据库 %s\n' "$instance" "$db"
   remove_services
+  check_instance
   process_objects check > /dev/null
   echo '  正在清理安装文件并处理账户配置……'
   restore_profile
+  : > "$record/removing-files"
   process_objects remove
   if [[ -f $record/auth-group ]] && getent passwd dmdba >/dev/null && [[ " $(id -Gn dmdba) " == *" dmdba "* ]]; then
     gpasswd -d dmdba dmdba

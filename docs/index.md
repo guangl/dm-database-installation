@@ -30,7 +30,7 @@ GitHub Action 每天北京时间 **03:17** 同步达梦下载页当前列出的 
 
 在线安装 ZIP 时，脚本从同一 GitHub 仓库下载当前 CPU 对应的静态解包工具（约 2.3 MiB），用 GNU coreutils 的 sha256sum 核对脚本固定的 SHA256 后在 DM_INSTALL_TMPDIR 中执行，结束时一并清理。该目录需要允许执行文件。在线预检和直接使用 ISO 或 BIN 均跳过工具下载。脚本会从官方 ZIP 解出唯一的 ISO 或 DMInstall.bin，有随包 SHA256 时会校验。下载使用 DM_INSTALL_TMPDIR，下载前按包大小检查空间，解包前按包中载荷的实际大小复查。[达梦开发版下载](https://eco.dameng.com/download/)
 
-**已有本地介质时**，在项目目录中可直接向脚本传入 ISO 或 DMInstall.bin。ISO 会被只读挂载，安装结束或可处理的失败退出时自动卸载；已挂载的 BIN 可直接运行。两种形式均支持 Bash、Zsh 和 `--check`。
+**已有本地介质时**，在项目目录中可直接向脚本传入 ISO 或 DMInstall.bin。ISO 会被只读挂载，安装结束或可处理的失败退出时自动卸载；通过 loop 设备挂载 ISO 后，可直接传入其中的 BIN，脚本会从原始 ISO 路径中提取文件名。两种形式均支持 Bash、Zsh 和 `--check`。
 
 ```bash
 sudo zsh install-dameng-dm8-standalone-linux.sh /opt/media/dm8_20240116_x86_rh7_64.iso
@@ -145,6 +145,8 @@ sudo bash uninstall-dameng-dm8-standalone-linux.sh --yes
 ```
 
 只有一个实例时，直接执行这条命令即可。还有附加实例时，脚本会在停服前退出并提示实例名。省略 `--yes` 时只预览。
+
+**卸载前请备份软件和数据目录中的所有文件。** 这两个目录会连同内容一起删除。安装时创建的父目录和 `dmdba` 主目录仅在清空后移除，其他文件会保留。脚本仍会删除本次安装创建的账户和组，请核对保留文件的所有权。卸载中断后可重新执行原命令，脚本会再次核对仍存在的 `dm.ini`，实例名不一致时停止。
 
 旧版安装缺少归属记录时，卸载器会在停服前退出。[查看旧版手动卸载说明](https://github.com/guangl/dm-database-installation/blob/main/README.md#卸载单个实例或清空开发机)
 

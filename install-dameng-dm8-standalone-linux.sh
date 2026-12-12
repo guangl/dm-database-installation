@@ -325,6 +325,7 @@ select_media() {
         source_device=$(findmnt -n -o SOURCE -T "$media") || die "无法识别安装介质所在的挂载点"
         if [[ $source_device == /dev/loop* && -r /sys/class/block/${source_device##*/}/loop/backing_file ]]; then
           IFS= read -r image < "/sys/class/block/${source_device##*/}/loop/backing_file"
+          image=${image##*/}
         fi ;;
     esac
     if [[ -z $image || $image != [dD][mM]8_* ]]; then
@@ -980,7 +981,6 @@ begin_record() {
 }
 
 save_profile() {
-  [[ -z $new_user_home ]] || return 0
   local profile=$planned_home/.bash_profile
   [[ ! -L $profile ]] || die "无法记录符号链接：$profile"
   if [[ -e $profile ]]; then
@@ -1012,7 +1012,7 @@ complete_record() {
   for directory in ${parent_dirs[@]+"${parent_dirs[@]}"}; do
     record_object empty "$directory"
   done
-  if [[ -n $new_user_home ]]; then record_object tree "$new_user_home"; fi
+  if [[ -n $new_user_home ]]; then record_object empty "$new_user_home"; fi
   if [[ -f $record/absent ]]; then
     while IFS= read -r -d '' candidate; do
       [[ ! -L $candidate ]] || die "安装期间出现符号链接：$candidate"
@@ -1027,7 +1027,7 @@ complete_record() {
   record_object file "$install_log"
   if (( ! secondary )) && [[ -e $svc_config ]]; then record_object file "$svc_config"; fi
   if [[ -f $record/restore-profile ]]; then
-    record_object account-home "$planned_home"
+    if [[ -z $new_user_home ]]; then record_object account-home "$planned_home"; fi
     if [[ -f $planned_home/.bash_profile ]]; then
       runuser -u dmdba -- sha256sum -- "$planned_home/.bash_profile" | cut -d' ' -f1 > "$record/profile.sha256"
     fi

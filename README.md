@@ -23,7 +23,7 @@ GitHub Action 每天北京时间 **03:17** 同步达梦下载页当前列出的 
 
 在线模式需要 `curl`，在线 ZIP 介质需要 `unzip`，挂载 ISO 需要 `mount`、`umount` 和 `mountpoint`。在线 ZIP 的预检可以检查 `unzip`，包内介质类型在实际下载后确定。如果解出 ISO，脚本还会检查挂载命令。脚本从官方 ZIP 解出唯一的 ISO 或 DMInstall.bin，有随包 SHA256 时会校验。`DM_INSTALL_TMPDIR` 指向的绝对路径及其上级目录需允许 `dmdba` 穿过。脚本在其中为达梦安装程序创建归 `dmdba` 所有的私有临时目录，并在退出时清理。下载使用 DM_INSTALL_TMPDIR，下载前按包大小检查空间，解包前按包内载荷大小复查。[达梦开发版下载](https://eco.dameng.com/download/)
 
-**已有本地介质时**，在项目目录中可直接向脚本传入 ISO 或 DMInstall.bin。ISO 会被只读挂载，安装结束或可处理的失败退出时自动卸载；已挂载的 BIN 可直接运行。两种形式均支持 Bash、Zsh 和 `--check`。
+**已有本地介质时**，在项目目录中可直接向脚本传入 ISO 或 DMInstall.bin。ISO 会被只读挂载，安装结束或可处理的失败退出时自动卸载；通过 loop 设备挂载 ISO 后，可直接传入其中的 BIN，脚本会从原始 ISO 路径中提取文件名。两种形式均支持 Bash、Zsh 和 `--check`。
 
 ```bash
 sudo zsh install-dameng-dm8-standalone-linux.sh /opt/media/dm8_20240116_x86_rh7_64.iso
@@ -145,9 +145,11 @@ sudo bash uninstall-dameng-dm8-standalone-linux.sh --yes
 
 只有一个实例时，直接执行这条命令即可。还有附加实例时，脚本会在停服前退出并提示实例名。省略 `--yes` 时只预览。
 
+**卸载前请备份软件和数据目录中的所有文件。** 这两个目录会连同内容一起删除。安装时创建的父目录和 `dmdba` 主目录仅在清空后移除，其他文件会保留。脚本仍会删除本次安装创建的账户和组，请核对保留文件的所有权。卸载中断后可重新执行原命令，脚本会再次核对仍存在的 `dm.ini`，实例名不一致时停止。
+
 安装器将本次创建的目录、初始凭据、安装日志、系统配置和账户归属记录在仅 root 可访问的 `/var/lib/dm8-standalone-install`。自定义软件目录、外置数据目录和实例名会从该记录读取。请保留记录直到卸载完成。
 
-卸载器核对实例、共享服务和目录身份，注销 systemd 服务，然后直接清理记录中的资源。仅本次创建的 dmdba 和 dinstall 会被删除。已有主目录的 `.bash_profile` 会恢复，用户在安装后又修改过该文件时，预检会报告冲突。下载到临时目录的介质由安装器清理，用户提供的原始介质继续保留。卸载中断后可重新执行同一命令。
+卸载器核对实例、共享服务和目录身份，注销 systemd 服务，然后直接清理记录中的资源。仅本次创建的 dmdba 和 dinstall 会被删除。已有主目录的 `.bash_profile` 会恢复，用户在安装后又修改过该文件时，预检会报告冲突。下载到临时目录的介质由安装器清理，用户提供的原始介质继续保留。
 
 **旧版安装没有归属记录**，脚本会在停服前退出。请先备份需要的数据，核对并注销该实例服务，在软件目录以 dmdba 身份交互运行厂商的 `./uninstall.sh -i`，逐个回答提示。根据厂商提示检查并运行 root 清理脚本，再根据原安装日志核对数据目录、凭据及账户的归属。[达梦命令行卸载说明](https://eco.dameng.com/document/dm/zh-cn/pm/install-uninstall.html)
 

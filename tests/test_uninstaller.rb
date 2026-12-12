@@ -12,6 +12,7 @@ class UninstallerTest < Minitest::Test
     stat() {
       if [[ $2 == '%u:%a' ]]; then echo 0:700; else command "$STAT" "$@"; fi
     }
+    rmdir() { command "$RMDIR" "$@"; }
     rm() { command "$RM" "$@"; }
     getent() {
       case $1 in
@@ -32,7 +33,10 @@ class UninstallerTest < Minitest::Test
             FragmentPath) echo "FragmentPath=$root/$4";;
             ExecStart) echo "ExecStart={ path=${DM_INSTALL_DIR}/bin/${4%.service} ; ... }";;
           esac;;
-        stop) echo "$2" >> "$root/stops"; [[ $scenario != stuck ]];;
+        stop)
+          echo "$2" >> "$root/stops"
+          if [[ $scenario == changed ]]; then echo 'INSTANCE_NAME = OTHER' > "$DM_DATA_DIR/MYDB/dm.ini"; fi
+          [[ $scenario != stuck ]] ;;
         disable|daemon-reload) :;;
         *) return 1;;
       esac
@@ -59,10 +63,14 @@ class UninstallerTest < Minitest::Test
                     .gsub('/proc/self/mountinfo', '"$root/mountinfo"').sub('/usr/lib/systemd/system/$name', '$root/$name')
   end
 
-  def write_objects
+  def write_objects(extra = {})
     entries = [@home, File.dirname(@data)].map do |path|
       st = File.stat(path)
       ['tree', "#{st.dev}:#{st.ino}", path, ''].join("\0")
+    end
+    extra.each do |path, kind|
+      st = File.stat(path)
+      entries << [kind, "#{st.dev}:#{st.ino}", path, ''].join("\0")
     end
     File.binwrite(File.join(@record, 'objects'), entries.join)
     sums = %w[layout objects account gid].map { |f| "#{Digest::SHA256.file(File.join(@record, f))}  #{f}\n" }
@@ -76,7 +84,7 @@ class UninstallerTest < Minitest::Test
   def invoke(scenario, *args)
     env = {'root' => @root, 'DM_INSTALL_DIR' => @home, 'DM_DATA_DIR' => File.dirname(@data),
            'INSTANCE_NAME' => 'APP', 'DB_NAME' => 'MYDB', 'scenario' => scenario}
-    %w[stat realpath rm].each do |name|
+    %w[stat realpath rm rmdir].each do |name|
       env[name.upcase] = ENV.fetch('PATH').split(':').map { |dir| File.join(dir, "g#{name}") }.find { |p| File.executable?(p) } || name
     end
     Open3.capture2e(env, 'bash', '-s', '--', *args, stdin_data: @script)
@@ -136,6 +144,64 @@ class UninstallerTest < Minitest::Test
     assert status.success?, out
     refute File.exist?(@record)
     refute File.exist?(@data)
+  end
+
+  def test_retry_checks_configuration_after_failed_stop
+    refute invoke('stuck', '--yes').last.success?
+    ini = File.join(@data, 'dm.ini')
+    File.unlink(ini)
+    refute invoke('ok', '--yes').last.success?
+    File.write(ini, "INSTANCE_NAME = OTHER\n")
+    # 旧版卸载器在停服前就留下此标记。
+    FileUtils.touch(File.join(@record, 'removing'))
+    refute invoke('ok', '--yes').last.success?
+    assert_equal ['DmServiceAPP.service'], File.readlines(File.join(@root, 'stops'), chomp: true)
+    assert File.exist?(File.join(@data, 'SYSTEM.DBF'))
+  end
+
+  def test_configuration_changed_during_stop
+    refute invoke('changed', '--yes').last.success?
+    refute File.exist?(File.join(@record, 'removing-files'))
+    assert File.exist?(File.join(@data, 'SYSTEM.DBF'))
+  end
+
+  def test_retry_during_file_removal
+    FileUtils.touch(%w[removing removing-files].map { |name| File.join(@record, name) })
+    ini = File.join(@data, 'dm.ini')
+    File.write(ini, "INSTANCE_NAME = OTHER\n")
+    refute invoke('ok', '--yes').last.success?
+    File.unlink(ini)
+    out, status = invoke('ok', '--yes')
+    assert status.success?, out
+    refute File.exist?(@record)
+  end
+
+  def test_retry_after_data_already_removed
+    FileUtils.touch(File.join(@record, 'removing'))
+    FileUtils.remove_entry(File.dirname(@data))
+    out, status = invoke('ok', '--yes')
+    assert status.success?, out
+    refute File.exist?(@record)
+  end
+
+  def test_legacy_home_and_shared_parent_are_preserved
+    account = File.join(@root, 'dmdba')
+    parent = File.join(@root, 'versions')
+    FileUtils.mkdir_p([account, File.join(parent, 'other')])
+    File.write(File.join(account, '.backup'), 'keep')
+    File.rename(@home, File.join(parent, 'app'))
+    @home = File.join(parent, 'app')
+    File.binwrite(File.join(@record, 'layout'), ['APP', 'MYDB', @home, File.dirname(@data), account, ''].join("\0"))
+    write_objects(parent => 'empty', account => 'tree')
+    out, status = invoke('ok', '--check')
+    assert status.success?, out
+    assert_includes out, "仅在目录为空时移除：#{account}"
+    out, status = invoke('ok', '--yes')
+    assert status.success?, out
+    assert_equal 'keep', File.read(File.join(account, '.backup'))
+    assert File.directory?(File.join(parent, 'other'))
+    refute File.exist?(@home)
+    refute File.exist?(@record)
   end
 
   def test_wrong_instance

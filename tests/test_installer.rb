@@ -27,7 +27,7 @@ class InstallerTest < Minitest::Test
   SYSTEM_SHA256SUM = system_tool('sha256sum')
   PATHS = {
 
-    '/var/log/dm8-install-' => 'dm8-install-log-', '/etc/os-release' => 'os-release',
+    '/sys/class/block/' => 'block/', '/var/log/dm8-install-' => 'dm8-install-log-', '/etc/os-release' => 'os-release',
     '/run/systemd/system' => '.', '/proc/meminfo' => 'meminfo',
     '/root/dm8-initial-passwords' => 'passwords', '/run/lock' => '.', '/var/lib/dm8-standalone-install' => 'record', '/tmp/hsperfdata_dmdba' => 'javatmp',
     '/etc/dm_svc.conf' => 'svc.conf', '/run/dm8-install.' => 'dm8-install.',
@@ -36,7 +36,7 @@ class InstallerTest < Minitest::Test
   }.freeze
   SUCCESS = %w[force_resources success auto_adj_enabled charset_gb18030 iso online online_bin online_direct_iso online_direct_bin
                online_debian online_arch online_arch_rh7 online_debian_centos online_no_hash online_debian_missing_unzip online_centos_missing_unzip online_arch_missing_unzip missing_commands].freeze
-  CHECKS = %w[check check_busy check_record check_service split_ok split_low online_check online_api_check check_missing_commands check_missing_mount online_check_missing_unzip].freeze
+  CHECKS = %w[check check_loop check_busy check_record check_service split_ok split_low online_check online_api_check check_missing_commands check_missing_mount online_check_missing_unzip].freeze
   FAILURES = %w[force_wrong_os invalid_charset wrong_os wrong_cpu low_cpu low_memory low_disk media_failure
                 sql_failure osauth_denied stuck iso_failure online_bad_hash online_package_failure online_two_payloads online_unmatched truncated_pipe].freeze
 
@@ -63,7 +63,7 @@ class InstallerTest < Minitest::Test
     env['AUTO_ADJ_PARA'] = '1' if @scenario == 'auto_adj_enabled'
     env['CHARSET'] = '0' if @scenario == 'charset_gb18030'
     env['CHARSET'] = '2' if @scenario == 'invalid_charset'
-    %w[od stat rm realpath mktemp].each do |tool|
+    %w[od stat rm rmdir realpath mktemp].each do |tool|
       env["GNU_#{tool.upcase}"] = ["g#{tool}", tool].flat_map do |name|
         ENV.fetch('PATH').split(':').map { |dir| File.join(dir, name) }
       end.find { |path| File.executable?(path) } || raise("Missing #{tool}")
@@ -202,6 +202,11 @@ class InstallerTest < Minitest::Test
     env['DM_DATA_DIR'] = @external_data if @external_data
     media = prepare_media(env)
     host = HOST.dup
+    if @scenario == 'check_loop'
+      FileUtils.mkdir_p('block/loop7/loop')
+      File.write('block/loop7/loop/backing_file', "/opt/local media/#{env.delete('DM_MEDIA_NAME')}\n")
+      host << "\nfindmnt() { echo /dev/loop7; }\n"
+    end
     case @scenario
     when 'missing_commands', 'check_missing_commands'
       host << "\nunset -f ss flock curl\n"
@@ -233,6 +238,7 @@ class InstallerTest < Minitest::Test
                    .sub('/proc/self/mountinfo', '"$ROOT/mountinfo"')
                    .sub('/usr/lib/systemd/system/$name', '$ROOT/$name')
     systemd = <<~'SH'
+      rmdir() { "$GNU_RMDIR" "$@"; }
       systemctl() {
         [[ $1 == show ]] || return 0
         case $3 in
@@ -294,7 +300,7 @@ class InstallerTest < Minitest::Test
     end
   end
 
-  %w[new existing].product(%w[bash zsh]).each do |account, shell|
+  %w[new existing new_with_files].product(%w[bash zsh]).each do |account, shell|
     define_method("test_roundtrip_#{account}_#{shell}") do
       Dir.mktmpdir do |dir|
         Dir.chdir(dir) do
@@ -307,6 +313,7 @@ class InstallerTest < Minitest::Test
           end
           FileUtils.touch('mountinfo')
           env = exercise(shell)
+          File.write('dmdba/backup.sql', 'keep') if account == 'new_with_files'
           out, status = uninstall(env, '--check')
           assert status.success?, out
           assert File.exist?('passwords')
@@ -321,6 +328,10 @@ class InstallerTest < Minitest::Test
           if account == 'existing'
             assert_equal "# original\n", File.read('dmdba/.bash_profile')
             %w[group user dmdba/keep].each { |path| assert File.exist?(path) }
+            refute File.exist?(@home)
+          elsif account == 'new_with_files'
+            assert_equal 'keep', File.read('dmdba/backup.sql')
+            refute File.exist?('dmdba/.bash_profile')
             refute File.exist?(@home)
           else
             %w[group user dmdba].each { |path| refute File.exist?(path) }
