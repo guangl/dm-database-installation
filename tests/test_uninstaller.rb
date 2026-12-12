@@ -50,7 +50,9 @@ class UninstallerTest < Minitest::Test
           fi
           if [[ $scenario == lost_backup ]]; then rm -f "$root/record/profile.tar"; fi
           [[ $scenario != stuck ]] ;;
-        disable) echo "$2" >> "$root/disabled";;
+        disable)
+          echo "$2" >> "$root/disabled"
+          if [[ $scenario == edit_on_disable ]]; then echo changed >> "$root/$2"; fi ;;
         daemon-reload) :;;
         *) return 1;;
       esac
@@ -188,6 +190,34 @@ class UninstallerTest < Minitest::Test
       assert File.exist?(File.join(@root, 'DmServiceAPP.service'))
       assert File.exist?(File.join(@data, 'SYSTEM.DBF'))
     end
+  end
+
+  def test_unit_edited_during_disable_is_not_deleted
+    out, status = invoke('edit_on_disable', '--yes')
+    refute status.success?
+    assert_includes out, '服务文件已改变'
+    assert_equal "changed\n", File.read(File.join(@root, 'DmServiceAPP.service'))
+    assert File.exist?(File.join(@data, 'SYSTEM.DBF'))
+  end
+
+  def test_secondary_requires_trusted_registry
+    FileUtils.mv(@record, @record + '.original')
+    other = File.join(@root, 'other')
+    Dir.mkdir(other)
+    FileUtils.mv(@record + '.original', File.join(other, 'APP.install'))
+    File.symlink(other, @record)
+    out, status = invoke('ok', '--yes')
+    refute status.success?
+    assert_includes out, '缺少可信的安装记录'
+    refute File.exist?(File.join(@root, 'stops'))
+    assert File.exist?(File.join(@data, 'SYSTEM.DBF'))
+  end
+
+  def test_truncated_uninstaller_does_not_stop_services
+    @script = @script[0...@script.rindex('} </dev/null')]
+    refute invoke('ok', '--yes').last.success?
+    refute File.exist?(File.join(@root, 'stops'))
+    assert File.exist?(File.join(@data, 'SYSTEM.DBF'))
   end
 
   def test_configuration_changed_during_stop

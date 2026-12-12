@@ -42,7 +42,7 @@ class InstallerTest < Minitest::Test
   CHECKS = (VALID_CHECKS + %w[check_busy check_record check_service split_low online_check_oversize online_check_conflict
                               check_missing_commands check_missing_mount online_check_missing_unzip]).freeze
   FAILURES = %w[force_wrong_os invalid_charset wrong_os wrong_cpu low_cpu low_memory low_disk media_failure home_failure wrong_init_name wrong_init_port
-                sql_failure osauth_denied stuck iso_failure online_bad_hash online_package_failure online_two_payloads online_unmatched truncated_pipe].freeze
+                sql_failure osauth_denied stuck rollback_unit rollback_mount rollback_replaced iso_failure online_bad_hash online_package_failure online_two_payloads online_unmatched truncated_pipe].freeze
 
   def environment
     low_memory = %w[low_memory force_resources].include?(@scenario)
@@ -164,11 +164,22 @@ class InstallerTest < Minitest::Test
         end
       end
     end
-    if @scenario == 'stuck'
-      assert File.exist?('DmServiceDMSERVER.service')
-      assert File.exist?('DmAPService.service')
+    rollback_blocked = %w[stuck rollback_unit rollback_mount rollback_replaced].include?(@scenario)
+    if rollback_blocked
+      assert_includes stderr, '回退未完成'
+      installed_home = @scenario == 'rollback_replaced' ? "#{@home}.original" : @home
+      assert File.exist?(File.join(installed_home, 'data/DAMENG/dm.ini'))
+      assert File.exist?('user')
+      if @scenario == 'rollback_replaced'
+        assert_equal "keep\n", File.read(File.join(@home, 'other'))
+      elsif @scenario == 'rollback_mount'
+        assert_includes File.read(logs.first), '目录含有挂载'
+      else
+        assert File.exist?('DmServiceDMSERVER.service')
+        assert File.exist?('DmAPService.service')
+      end
     end
-    if @success || @scenario == 'stuck'
+    if @success || rollback_blocked
       assert_equal 0600, File.stat('passwords').mode & 0777
       assert_equal 'N', REXML::Document.new(File.read('observed.xml')).root.elements['INIT_DB'].text
       params = File.readlines('observed.ctl', chomp: true).grep(/=/).map { |line| line.split('=', 2) }.to_h
@@ -221,6 +232,9 @@ class InstallerTest < Minitest::Test
     Dir.mkdir('record') if @scenario == 'check_record'
     env = environment
     env['DM_DATA_DIR'] = @external_data if @external_data
+    if @scenario == 'rollback_mount'
+      File.write('mountinfo', "10 1 8:1 / #{@home}/mounted rw - ext4 /dev/x rw\n")
+    end
     media = prepare_media(env)
     host = HOST.dup
     if @scenario == 'check_loop'

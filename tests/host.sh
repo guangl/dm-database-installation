@@ -100,6 +100,7 @@ df() {
 systemctl() {
   if [[ $1 == show ]]; then
     if [[ $3 == ExecStart ]]; then
+      if [[ $SCENARIO == rollback_unit ]]; then echo 'ExecStart={ path=/other/program ; ... }'; return; fi
       echo "ExecStart={ path=$DM_PATH/bin/${4%.service} ; ... }"
       return
     fi
@@ -129,7 +130,13 @@ bash() {
   case "${1##*/}" in
     root_installer.sh) touch "$ROOT/DmAPService.service" "$ROOT/svc.conf";;
     dm_service_installer.sh) touch "$ROOT/registered"; touch "$ROOT/DmService${5}.service";;
-    dm_service_uninstaller.sh) rm "$ROOT/$3.service";;
+    dm_service_uninstaller.sh)
+      rm "$ROOT/$3.service"
+      if [[ $SCENARIO == rollback_replaced && $3 == DmAPService ]]; then
+        mv "$DM_PATH" "$DM_PATH.original"
+        mkdir "$DM_PATH"
+        echo keep > "$DM_PATH/other"
+      fi ;;
     *) return 1;;
   esac
 }
