@@ -46,7 +46,7 @@ jobs:
           name: media-catalog
           path: ${{ runner.temp }}/catalog
   publish:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: build
     permissions:
       contents: write
@@ -56,21 +56,15 @@ jobs:
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: main
       - uses: actions/download-artifact@v8
         with:
           name: media-catalog
           path: ${{ runner.temp }}/catalog
       - name: 发布有变化的目录
         run: |
-          if git ls-remote --exit-code --heads origin media-catalog >/dev/null; then
-            git fetch --depth=1 origin refs/heads/media-catalog
-            git switch -C media-catalog FETCH_HEAD
-          elif [[ $? == 2 ]]; then
-            git switch --orphan media-catalog
-          else
-            exit 1
-          fi
-          cp -R "$RUNNER_TEMP/catalog/." .
+          cp "$RUNNER_TEMP/catalog/catalog.json" "$RUNNER_TEMP/catalog/catalog.tsv" .
           git add catalog.json catalog.tsv
           if git diff --cached --quiet; then
             echo '官方目录没有变化。'
@@ -79,4 +73,4 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git commit -m "Sync official DM media catalog"
-          git push origin HEAD:refs/heads/media-catalog
+          git push origin HEAD:refs/heads/main

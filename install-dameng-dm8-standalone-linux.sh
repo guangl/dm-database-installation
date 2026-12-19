@@ -234,7 +234,7 @@ check_mount_dependencies() {
 }
 
 # src/install/selection.sh
-catalog=https://raw.githubusercontent.com/guangl/dm-database-installation/media-catalog/catalog.tsv
+catalog=https://raw.githubusercontent.com/guangl/dm-database-installation/main/catalog.tsv
 
 fetch() {
   curl --fail --silent --show-error --proto '=https' --connect-timeout 15 --retry 2 "$@"
@@ -283,7 +283,7 @@ resolve_download() {
   esac
   if ! snapshot=$(fetch --retry 0 --max-time 10 "$catalog"); then
     snapshot=$(fetch --max-time 15 -H 'Accept: application/vnd.github.raw+json' \
-      'https://api.github.com/repos/guangl/dm-database-installation/contents/catalog.tsv?ref=media-catalog') || return 1
+      'https://api.github.com/repos/guangl/dm-database-installation/contents/catalog.tsv?ref=main') || return 1
   fi
   printf '%s\n' "$snapshot" | LC_ALL=C awk -F '\t' -v cpu="$product" -v primary="$os_label" -v fallback="$fallback_label" '
     tolower($1) == tolower(cpu) {

@@ -17,7 +17,9 @@ curl -fsSL https://raw.githubusercontent.com/guangl/dm-database-installation/mai
 
 在线安装及预检读取 GitHub 上的安装包目录，使用 curl 获取制表符分隔的 Linux 介质索引，用系统 awk 匹配 CPU 和发行版。需要到 GitHub 和 download.dameng.com 的 HTTPS 连接（目录优先从 raw.githubusercontent.com 读取，超时或访问失败时改从 api.github.com 读取同一份文件）。每次运行只查询 GitHub 快照，并向所选文件地址核对大小。本地介质模式跳过在线选包。
 
-GitHub Action 每天北京时间 **03:17** 同步达梦下载页当前列出的 DM8 原生安装包，覆盖各 CPU 和操作系统组合。目录中的 `platform` 和 `os` 保留官网展示名。安装脚本根据 CPU 与 `os_release` 选包：其中 `id` 对应系统 ID，`version_id` 是介质针对的版本，`service_pack` 是补丁标识。Windows 和无法从包名或官网系统名确认 Linux 目标的条目为 `null`。脚本从主机的 `/etc/os-release` 读取 ID 和版本，再按下文的发行版规则匹配。供本脚本安装的条目限于匹配的 DM8 Linux 版本。同步任务在发布前检查 Linux 索引。索引为空、同一 CPU 与系统组合重复或下载地址不符合规则时，保留原目录。可手动运行工作流刷新。[安装包目录 JSON](https://github.com/guangl/dm-database-installation/blob/media-catalog/catalog.json) · [同步记录](https://github.com/guangl/dm-database-installation/actions/workflows/media-catalog.yml)
+安装包目录已迁至 `main` 分支。旧脚本若无法获取目录，请重新下载最新安装脚本。
+
+GitHub Action 每天北京时间 **03:17** 同步达梦下载页当前列出的 DM8 原生安装包，覆盖各 CPU 和操作系统组合。目录中的 `platform` 和 `os` 保留官网展示名。安装脚本根据 CPU 与 `os_release` 选包：其中 `id` 对应系统 ID，`version_id` 是介质针对的版本，`service_pack` 是补丁标识。Windows 和无法从包名或官网系统名确认 Linux 目标的条目为 `null`。脚本从主机的 `/etc/os-release` 读取 ID 和版本，再按下文的发行版规则匹配。供本脚本安装的条目限于匹配的 DM8 Linux 版本。同步任务在发布前检查 Linux 索引。索引为空、同一 CPU 与系统组合重复或下载地址不符合规则时，保留原目录。可手动运行工作流刷新。[安装包目录 JSON](https://github.com/guangl/dm-database-installation/blob/main/catalog.json) · [同步记录](https://github.com/guangl/dm-database-installation/actions/workflows/media-catalog.yml)
 
 安装前检查所需的系统命令。缺少命令时，Debian 和 Ubuntu 使用 `apt`，CentOS 优先使用 `yum`，RHEL 和 openEuler 优先使用 `dnf`，Arch 使用 `pacman`，统信 UOS 和银河麒麟按系统上可用的包管理器安装。已有命令直接复用，缺少的同一软件包只安装一次。使用 `--check` 时，脚本仅报告缺少的命令和对应软件包。目标机器须已运行 systemd。
 

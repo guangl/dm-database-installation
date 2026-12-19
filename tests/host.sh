@@ -19,10 +19,10 @@ curl() {
   local last
   for last in "$@"; do :; done
   case $last in
-    https://raw.githubusercontent.com/guangl/dm-database-installation/media-catalog/catalog.tsv)
+    https://raw.githubusercontent.com/guangl/dm-database-installation/main/catalog.tsv)
       [[ $SCENARIO != online_api_check ]] || return 28
       cat "$ROOT/catalog";;
-    https://api.github.com/repos/guangl/dm-database-installation/contents/catalog.tsv*) cat "$ROOT/catalog";;
+    https://api.github.com/repos/guangl/dm-database-installation/'contents/catalog.tsv?ref=main') cat "$ROOT/catalog";;
     https://download.dameng.com/*)
       case " $* " in
         *" --head "*)
